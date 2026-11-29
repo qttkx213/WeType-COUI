@@ -44,7 +44,7 @@ final class ButtonBackground extends Drawable {
         this.liftMotion = liftMotion;
         owner = new WeakReference<>(view);
         density = view.getResources().getDisplayMetrics().density;
-        choiceSelection = view.getClass().getName().endsWith(".S10SettingItemView") && style.inChooser(view)
+        choiceSelection = KeyboardChooser.isCard(view) && style.inChooser(view)
                 ? new SelectionSpring(this::invalidateSelf) : null;
     }
 
@@ -80,6 +80,9 @@ final class ButtonBackground extends Drawable {
             }
             float press = motion == null ? pressed ? 1f : 0f : motion.getStrength();
             int indicator = Math.round(opacity * Math.max(press, Math.min(1f, choiceSelection.getValue())));
+            // Base card face (same as the toolbar function cards); the selection tint overlays it.
+            style.material().draw(canvas, face.left, face.top, face.right, face.bottom, density,
+                    opacity, pressed, dark, motion);
             style.material().draw(canvas, face.left, face.top, face.right, face.bottom, density,
                     KeySurface.radius(face.width(), face.height(), density), CouiGlass.indicator(dark, indicator),
                     indicator, false, dark, motion);

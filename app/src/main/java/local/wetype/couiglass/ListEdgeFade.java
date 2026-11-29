@@ -8,59 +8,84 @@ import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.Shader;
+import android.view.View;
 import android.view.ViewGroup;
 
-/** Fades partially visible rows into the live keyboard background at the list edges. */
+/** Fades partially visible items at the edges of a scrolling viewport. */
 final class ListEdgeFade {
+    private final boolean horizontal;
     private final Rect visible = new Rect();
     private final Matrix gradientMatrix = new Matrix();
-    private final LinearGradient gradient = new LinearGradient(0f, 0f, 0f, 1f,
-            Color.TRANSPARENT, Color.BLACK, Shader.TileMode.CLAMP);
+    private final LinearGradient gradient;
     private final Paint erase = new Paint();
-    private int top;
-    private int bottom;
-    private float topFade;
-    private float bottomFade;
+    private int start;
+    private int end;
+    private float startFade;
+    private float endFade;
 
-    ListEdgeFade() {
+    ListEdgeFade() { this(false); }
+
+    ListEdgeFade(boolean horizontal) {
+        this.horizontal = horizontal;
+        gradient = new LinearGradient(0f, 0f, horizontal ? 1f : 0f, horizontal ? 0f : 1f,
+                Color.TRANSPARENT, Color.BLACK, Shader.TileMode.CLAMP);
         erase.setShader(gradient);
         erase.setBlendMode(BlendMode.DST_OUT);
     }
 
     void setViewport(ViewGroup list) {
         boolean padded = list.getClipToPadding();
-        top = padded ? list.getPaddingTop() : 0;
-        bottom = list.getHeight() - (padded ? list.getPaddingBottom() : 0);
+        start = padded ? (horizontal ? list.getPaddingLeft() : list.getPaddingTop()) : 0;
+        end = horizontal ? list.getWidth() - (padded ? list.getPaddingRight() : 0)
+                : list.getHeight() - (padded ? list.getPaddingBottom() : 0);
         if (list.getLocalVisibleRect(visible)) {
-            top = Math.max(top, visible.top);
-            bottom = Math.min(bottom, visible.bottom);
+            start = Math.max(start, horizontal ? visible.left : visible.top);
+            end = Math.min(end, horizontal ? visible.right : visible.bottom);
         }
-        topFade = bottomFade = 0f;
+        startFade = endFade = 0f;
     }
 
-    void include(float rowTop, float rowBottom, int limit) {
-        topFade = Math.max(topFade, fadeDepth(rowBottom - top, top - rowTop, limit));
-        bottomFade = Math.max(bottomFade, fadeDepth(bottom - rowTop, rowBottom - bottom, limit));
+    void include(View item, int limit) {
+        float leading = horizontal ? item.getX() : item.getY();
+        include(leading, leading + (horizontal ? item.getWidth() : item.getHeight()), limit);
     }
 
-    boolean active() { return bottom > top && (topFade > 0f || bottomFade > 0f); }
+    void include(float leading, float trailing, int limit) {
+        startFade = Math.max(startFade, fadeDepth(trailing - start, start - leading, limit));
+        endFade = Math.max(endFade, fadeDepth(end - leading, trailing - end, limit));
+    }
 
-    int save(Canvas canvas, int width) {
-        int saved = active() ? canvas.saveLayer(0, top, width, bottom, null) : canvas.save();
-        canvas.clipRect(0, top, width, bottom);
+    boolean active() { return end > start && (startFade > 0f || endFade > 0f); }
+
+    int save(Canvas canvas, int crossSize) {
+        float left = horizontal ? start : 0;
+        float top = horizontal ? 0 : start;
+        float right = horizontal ? end : crossSize;
+        float bottom = horizontal ? crossSize : end;
+        int saved = active() ? canvas.saveLayer(left, top, right, bottom, null) : canvas.save();
+        canvas.clipRect(left, top, right, bottom);
         return saved;
     }
 
-    void draw(Canvas canvas, int width) {
-        if (topFade > 0f) fadeEdge(canvas, width, top + topFade, top);
-        if (bottomFade > 0f) fadeEdge(canvas, width, bottom - bottomFade, bottom);
+    void draw(Canvas canvas, int crossSize) {
+        if (startFade > 0f) fadeEdge(canvas, crossSize, start + startFade, start);
+        if (endFade > 0f) fadeEdge(canvas, crossSize, end - endFade, end);
     }
 
-    private void fadeEdge(Canvas canvas, int width, float inner, float edge) {
-        gradientMatrix.setScale(1f, edge - inner);
-        gradientMatrix.postTranslate(0f, inner);
-        gradient.setLocalMatrix(gradientMatrix);
-        canvas.drawRect(0, Math.min(inner, edge), width, Math.max(inner, edge), erase);
+    private void fadeEdge(Canvas canvas, int crossSize, float inner, float edge) {
+        float low = Math.min(inner, edge);
+        float high = Math.max(inner, edge);
+        if (horizontal) {
+            gradientMatrix.setScale(edge - inner, 1f);
+            gradientMatrix.postTranslate(inner, 0f);
+            gradient.setLocalMatrix(gradientMatrix);
+            canvas.drawRect(low, 0, high, crossSize, erase);
+        } else {
+            gradientMatrix.setScale(1f, edge - inner);
+            gradientMatrix.postTranslate(0f, inner);
+            gradient.setLocalMatrix(gradientMatrix);
+            canvas.drawRect(0, low, crossSize, high, erase);
+        }
     }
 
     static float fadeDepth(float inside, float outside, int limit) {

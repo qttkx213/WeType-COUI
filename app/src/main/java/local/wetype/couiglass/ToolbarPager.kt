@@ -15,7 +15,6 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Build
 import android.os.Bundle
-import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -26,7 +25,6 @@ import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTI
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS
 import android.view.animation.PathInterpolator
-import android.widget.FrameLayout
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
@@ -43,11 +41,11 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-/** Adapts the logo panel's native RecyclerView pager and its three stock dots. */
+/** Shared capsule for the logo panel and the native toolbar editor. */
 internal object ToolbarPager {
     private const val HOST = "com.tencent.wetype.plugin.hld."
     private const val PAGER = 0x7f09029c
-    private const val PANEL = 0x7f09048b
+    internal const val PANEL = 0x7f09048b
     private const val DOT_ROW = 0x7f0904f6
     private const val FIRST_PAGE_ROW = 0x7f090317 // line1
     private const val SECOND_PAGE_ROW = 0x7f090318 // line2
@@ -55,13 +53,9 @@ internal object ToolbarPager {
     private const val FIRST_TOOL = 0x7f09046b
     private const val LAST_TOOL = 0x7f09048a
     private const val TEXT_TO_IMAGE = 0x7f090494
-    private const val TOOLBAR_EDITOR = 0x7f0901ad // custom_tool_setting_base_grid_view_container
-    private const val FIRST_EDITOR_ROW = 0x7f0901aa // custom_tool_line1
-    private const val SECOND_EDITOR_ROW = 0x7f0901ab // custom_tool_line2
-    private const val EDITOR_CARD = HOST + "view.settingkeyboard.c"
     private const val SCROLL_STATE_IDLE = 0
     private const val SCROLL_STATE_DRAGGING = 1
-    private const val DRAG_PAGE_THRESHOLD = .6f
+    private const val MAX_PAGES = 4
 
     /** A card inside a swipeable toolbar page. */
     @JvmStatic
@@ -75,14 +69,7 @@ internal object ToolbarPager {
     }
 
     @JvmStatic
-    fun isPageButton(view: View): Boolean {
-        val row = view.parent as? View ?: return false
-        return when (row.id) {
-            FIRST_EDITOR_ROW, SECOND_EDITOR_ROW ->
-                view.javaClass.name == EDITOR_CARD && isUnder(row, TOOLBAR_EDITOR)
-            else -> isPagerCard(view)
-        }
-    }
+    fun isPageButton(view: View): Boolean = isPagerCard(view) || ToolbarEditor.isCard(view)
 
     private fun isUnder(view: View, ancestorId: Int): Boolean {
         var current: View? = view
@@ -107,9 +94,7 @@ internal object ToolbarPager {
                     rowNeedsRepair(style, page.findViewById(PLUS_PAGE_COLUMN))) return true
             }
         }
-        val editor = panel.findViewById<ViewGroup>(TOOLBAR_EDITOR) ?: return false
-        return style.visible(editor) && (rowNeedsRepair(style, editor.findViewById(FIRST_EDITOR_ROW)) ||
-            rowNeedsRepair(style, editor.findViewById(SECOND_EDITOR_ROW)))
+        return ToolbarEditor.needsCardRepair(style, panel)
     }
 
     private fun rowNeedsRepair(style: KeyboardStyle, row: ViewGroup?): Boolean {
@@ -117,7 +102,7 @@ internal object ToolbarPager {
         for (index in 0 until row.childCount) {
             val card = row.getChildAt(index)
             val background = card.background
-            if (card.visibility == View.VISIBLE && card.alpha > 0f && isPageButton(card) &&
+            if (card.visibility == View.VISIBLE && card.alpha > 0f && isPagerCard(card) &&
                 background !is ButtonBackground && !KeyboardBackdrop.isBlurDrawable(background)) return true
         }
         return false
@@ -137,18 +122,12 @@ internal object ToolbarPager {
         val itemView = holder.getField("itemView")
         module.intercept(native.scrollStateChanged) { chain ->
             val view = chain.thisObject
-            if (view is View && view.id == PAGER && native.type.isInstance(view)) {
+            if (view is ViewGroup && view.id == PAGER && native.type.isInstance(view)) {
                 val state = chain.getArg(0) as Int
                 // RecyclerView enters DRAGGING during interception, before offsetting any child.
                 if (state != SCROLL_STATE_IDLE) module.style()?.motion()?.cancelUnder(view)
-                if (state == SCROLL_STATE_IDLE || state == SCROLL_STATE_DRAGGING) {
-                    val column = view.parent as? View
-                    val panel = column?.parent as? ViewGroup
-                    if (column != null && panel != null) {
-                        val indicator = panel.getChildAt(panel.indexOfChild(column) + 1) as? Indicator
-                        indicator?.onPagerScrollStateChanged(state)
-                    }
-                }
+                if (state == SCROLL_STATE_DRAGGING) indicatorFor(view)?.yieldToNative()
+                if (state == SCROLL_STATE_IDLE) indicatorFor(view)?.postInvalidateOnAnimation()
             }
             chain.proceed()
         }
@@ -166,22 +145,64 @@ internal object ToolbarPager {
                 result
             }
         }
+        try {
+            ToolbarEditor.install(module, loader)
+        } catch (error: ReflectiveOperationException) {
+            module.warn("Using original toolbar editor page indicator", error)
+        } catch (error: RuntimeException) {
+            module.warn("Using original toolbar editor page indicator", error)
+        } catch (error: LinkageError) {
+            module.warn("Using original toolbar editor page indicator", error)
+        }
+        try {
+            KeyboardChooser.install(module, loader)
+        } catch (error: ReflectiveOperationException) {
+            module.warn("Using original keyboard chooser layout", error)
+        } catch (error: RuntimeException) {
+            module.warn("Using original keyboard chooser layout", error)
+        } catch (error: LinkageError) {
+            module.warn("Using original keyboard chooser layout", error)
+        }
     }
 
     private fun mount(module: WeTypeModule, keyboard: View, native: NativePages) {
-        val panel = keyboard.findViewById<View>(PANEL) as? FrameLayout ?: return
-        val pager = keyboard.findViewById<View>(PAGER) as? ViewGroup ?: return
-        val dots = keyboard.findViewById<View>(DOT_ROW) as? ViewGroup ?: return
-        val column = dots.parent as? View ?: return
-        val index = panel.indexOfChild(column)
-        if (index < 0 || pager.parent !== column || !native.type.isInstance(pager)) return
-        if (panel.getChildAt(index + 1) is Indicator) return
-        val view = Indicator(module, keyboard, pager, dots, column, native)
-        val density = view.resources.displayMetrics.density
-        // Use the stock center and reserve extra drawing room for the capsule's spring.
-        panel.addView(view, index + 1, FrameLayout.LayoutParams(
+        val panel = keyboard.findViewById<ViewGroup>(PANEL) ?: return
+        val pager = panel.findViewById<ViewGroup>(PAGER) ?: return
+        val dots = panel.findViewById<ViewGroup>(DOT_ROW) ?: return
+        if (pager.parent?.parent !== panel || !native.type.isInstance(pager)) return
+        mountIndicator(module, RecyclerPages(keyboard, pager, native), dots)
+    }
+
+    internal interface Pages {
+        val view: ViewGroup
+        val count: Int
+        val idle: Boolean
+        val rtl: Boolean
+        fun position(count: Int): Float?
+        fun centered(page: Int, position: Float): Boolean
+        fun stop() = Unit
+        fun select(page: Int, animate: Boolean): Boolean
+    }
+
+    internal fun indicatorFor(pager: ViewGroup): Indicator? {
+        val container = pager.parent?.parent as? ViewGroup ?: return null
+        for (index in 0 until container.childCount) {
+            val indicator = container.getChildAt(index) as? Indicator ?: continue
+            if (indicator.pages.view === pager) return indicator
+        }
+        return null
+    }
+
+    internal fun mountIndicator(module: WeTypeModule, pages: Pages, dots: ViewGroup) {
+        val column = pages.view.parent as? View ?: return
+        val container = column.parent as? ViewGroup ?: return
+        val anchor = if (dots.parent === column) column else dots
+        val index = container.indexOfChild(anchor)
+        if (index < 0 || indicatorFor(pages.view) != null) return
+        val density = dots.resources.displayMetrics.density
+        // Keep the stock row as the measured anchor, with room around the capsule for its spring.
+        container.addView(Indicator(module, pages, dots, column), index + 1, ViewGroup.LayoutParams(
             (96f * density).roundToInt(), (48f * density).roundToInt(),
-            Gravity.TOP or Gravity.CENTER_HORIZONTAL,
         ))
     }
 
@@ -199,14 +220,46 @@ internal object ToolbarPager {
         val reportSelection = DrawHooks.method(keyboard, "T0", Void.TYPE, Int::class.javaPrimitiveType)
     }
 
-    private class Indicator(
-        private val module: WeTypeModule,
+    private class RecyclerPages(
         private val keyboard: View,
-        private val pager: ViewGroup,
+        override val view: ViewGroup,
+        private val native: NativePages,
+    ) : Pages {
+        override val count get() = native.count.invoke(view) as Int
+        override val idle get() = native.scrollState.invoke(view) == SCROLL_STATE_IDLE
+        override val rtl get() = view.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        private val pageWidth get() = view.width - view.paddingLeft - view.paddingRight
+
+        override fun position(count: Int): Float? {
+            if (pageWidth <= 0) return null
+            for (index in 0 until view.childCount) {
+                val child = view.getChildAt(index)
+                if (child.width <= 0) continue
+                val page = native.position.invoke(view, child) as Int
+                if (page !in 0 until count) continue
+                val leadingEdge = if (rtl) view.width - view.paddingRight - child.right
+                    else child.left - view.paddingLeft
+                return (page - leadingEdge.toFloat() / pageWidth).coerceIn(0f, (count - 1).toFloat())
+            }
+            return null
+        }
+
+        override fun centered(page: Int, position: Float) = abs(position - page) * pageWidth < 2f
+        override fun stop() { native.stop.invoke(view) }
+        override fun select(page: Int, animate: Boolean): Boolean {
+            native.reportSelection.invoke(keyboard, page)
+            (if (animate) native.smooth else native.jump).invoke(view, page)
+            return true
+        }
+    }
+
+    internal class Indicator(
+        private val module: WeTypeModule,
+        val pages: Pages,
         private val stockRow: ViewGroup,
         private val column: View,
-        private val native: NativePages,
     ) : View(stockRow.context) {
+        private val pager get() = pages.view
         private val density = resources.displayMetrics.density
         private val trace = PageIndicatorTrace(density)
         private val glass = IndicatorCapsule(density)
@@ -214,11 +267,12 @@ internal object ToolbarPager {
         private val pressBounds = Rect()
         private val motion = IconButtonMotion()
         private val slop = min(ViewConfiguration.get(context).scaledTouchSlop.toFloat(), trace.step / 3f)
-        private val stockDots = List(stockRow.childCount) { stockRow.getChildAt(it) }
-        private var stockAlphas: FloatArray? = null
+        private var stockAlpha = 1f
+        private var stockAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO
         private var observer: ViewTreeObserver? = null
         private var failed = false
         private var pageCount = 0
+        private var pagerWidth = 0
         private var position = 0f
         private var dark = false
         private var touchTop = 0f
@@ -226,12 +280,17 @@ internal object ToolbarPager {
         private var startX = 0f
         private var startY = 0f
         private var startPage = 0
-        private var dragTarget = -1
-        private var stepPage = -1
         private var dragging = false
         private var tappedPage = -1
-        private val rtl get() = pager.layoutDirection == LAYOUT_DIRECTION_RTL
-        private val pageWidth get() = pager.width - pager.paddingLeft - pager.paddingRight
+        private val steps = ToolbarPageSteps()
+        private var scheduledPage = -1
+        private val runStep = Runnable {
+            val page = scheduledPage
+            scheduledPage = -1
+            if (isShown && page >= 0 && selectPage(page)) postInvalidateOnAnimation()
+            else steps.clear()
+        }
+        private val rtl get() = pages.rtl
         private val hitHalfWidth get() = maxOf(28f * density, glassBounds.width() / 2f)
         private val preDraw = ViewTreeObserver.OnPreDrawListener {
             if (!failed) {
@@ -284,23 +343,27 @@ internal object ToolbarPager {
                 showIndicator(false)
                 return
             }
-            val count = native.count.invoke(pager) as Int
-            val current = if (count in 2..3) readPosition(count) else null
+            val count = pages.count
+            val current = if (count in 2..MAX_PAGES) pages.position(count) else null
             if (current == null) {
                 showIndicator(false)
                 return
             }
-            val center = column.y + stockRow.y + stockRow.height / 2f
-            val indicatorTop = center - height / 2f
+            val inColumn = stockRow.parent === column
+            val centerX = (if (inColumn) column.x else 0f) + stockRow.x + stockRow.width / 2f
+            val centerY = (if (inColumn) column.y else 0f) + stockRow.y + stockRow.height / 2f
+            val indicatorTop = centerY - height / 2f
+            translationX = centerX - width / 2f - left
             translationY = indicatorTop - top
             // Leave the bottom toolbar buttons tappable in a shorter keyboard layout.
             val pageBottom = column.y + pager.y + pager.height - pager.paddingBottom
             touchTop = (pageBottom - indicatorTop).coerceAtLeast(0f)
             showIndicator(true)
             val newDark = style.dark()
-            if (pageCount != count) {
+            if (pageCount != count || pagerWidth != pager.width) {
                 resetGesture()
                 layoutCapsule(count)
+                pagerWidth = pager.width
             }
             if (pageCount != count || position != current || dark != newDark) {
                 pageCount = count
@@ -308,31 +371,19 @@ internal object ToolbarPager {
                 dark = newDark
                 invalidate()
             }
-            advanceDrag(current)
-        }
-
-        private fun readPosition(count: Int): Float? {
-            if (pageWidth <= 0) return null
-            for (index in 0 until pager.childCount) {
-                val child = pager.getChildAt(index)
-                if (child.width <= 0) continue
-                val page = native.position.invoke(pager, child) as Int
-                if (page !in 0 until count) continue
-                val leadingEdge = if (rtl) pager.width - pager.paddingRight - child.right
-                    else child.left - pager.paddingLeft
-                return (page - leadingEdge.toFloat() / pageWidth).coerceIn(0f, (count - 1).toFloat())
-            }
-            return null
+            advance(current)
         }
 
         private fun showIndicator(show: Boolean) {
             if (show == (visibility == VISIBLE)) return
             if (show) {
-                stockAlphas = FloatArray(stockDots.size) { stockDots[it].alpha }
-                stockDots.forEach { it.alpha = 0f }
+                stockAlpha = stockRow.alpha
+                stockAccessibility = stockRow.importantForAccessibility
+                stockRow.alpha = 0f
+                stockRow.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             } else {
-                stockAlphas?.forEachIndexed { index, alpha -> stockDots[index].alpha = alpha }
-                stockAlphas = null
+                stockRow.alpha = stockAlpha
+                stockRow.importantForAccessibility = stockAccessibility
                 motion.clear()
                 resetGesture()
             }
@@ -364,32 +415,21 @@ internal object ToolbarPager {
         private fun pageOffset(dx: Float, pixelsPerPage: Float): Float = (if (rtl) -dx else dx) / pixelsPerPage
 
         private fun updateDragTarget(x: Float) {
-            val pixelsPerPage = 2f * hitHalfWidth / pageCount
-            val sample = startPage + pageOffset(x - startX, pixelsPerPage)
-            // Cross different thresholds in each direction so small reversals keep the current target.
-            while (dragTarget < pageCount - 1 && sample >= dragTarget + DRAG_PAGE_THRESHOLD) dragTarget++
-            while (dragTarget > 0 && sample <= dragTarget - DRAG_PAGE_THRESHOLD) dragTarget--
+            // Move by the space between dots; keep the outer capsule as a larger hit area.
+            steps.dragTo(startPage + pageOffset(x - startX, trace.step), pageCount)
             postInvalidateOnAnimation()
         }
 
-        fun onPagerScrollStateChanged(state: Int) {
-            if (state == SCROLL_STATE_DRAGGING) resetGesture()
-            else if (dragTarget >= 0) postInvalidateOnAnimation()
-        }
+        fun yieldToNative() = resetGesture()
 
-        private fun advanceDrag(current: Float) {
-            if (dragTarget < 0 || (native.scrollState.invoke(pager) as Int) != SCROLL_STATE_IDLE) return
+        private fun advance(current: Float) {
+            if (!steps.active || scheduledPage >= 0 || !pages.idle) return
             val page = current.roundToInt()
-            val centered = abs(current - page) * pageWidth < 2f
-            // Even a single large move must let the previous native snap reach its page first.
-            if (stepPage >= 0 && (!centered || page != stepPage)) return
-            stepPage = -1
-            if (centered && page == dragTarget) {
-                if (!dragging) dragTarget = -1
-                return
-            }
-            stepPage = if (centered) page + (dragTarget - page).coerceIn(-1, 1) else page
-            selectPage(stepPage)
+            val next = steps.next(page, pages.centered(page, current), dragging)
+            if (next < 0) return
+            // Let this draw show the previous page at rest, even when animations are off.
+            scheduledPage = next
+            postOnAnimation(runStep)
         }
 
         private fun nearestPage(x: Float): Int =
@@ -417,13 +457,13 @@ internal object ToolbarPager {
             }
             if (pointer < 0) return false
             val index = event.findPointerIndex(pointer)
-            if (index < 0 || action == MotionEvent.ACTION_CANCEL ||
+            if (index < 0 || action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN ||
                 action == MotionEvent.ACTION_POINTER_UP && event.actionIndex == index ||
                 action == MotionEvent.ACTION_UP && (event.flags and MotionEvent.FLAG_CANCELED) != 0) {
                 val wasDragging = dragging
                 clearTouch()
                 if (wasDragging) {
-                    dragTarget = startPage
+                    steps.aim(startPage, adjacent = true)
                     postInvalidateOnAnimation()
                 }
                 return true
@@ -440,9 +480,9 @@ internal object ToolbarPager {
             if (dragging || dx > slop) {
                 if (!dragging) {
                     module.style()?.motion()?.cancelUnder(pager)
-                    native.stop.invoke(pager)
-                    startPage = (readPosition(pageCount) ?: position).roundToInt()
-                    dragTarget = startPage
+                    pages.stop()
+                    startPage = (pages.position(pageCount) ?: position).roundToInt()
+                    steps.aim(startPage, adjacent = true)
                     dragging = true
                 }
                 updateDragTarget(x)
@@ -469,29 +509,37 @@ internal object ToolbarPager {
 
         private fun resetGesture() {
             clearTouch()
-            dragTarget = -1
-            stepPage = -1
+            steps.clear()
+            if (scheduledPage >= 0) {
+                removeCallbacks(runStep)
+                scheduledPage = -1
+            }
         }
 
         private fun selectPage(page: Int): Boolean {
             if (visibility != VISIBLE || page !in 0 until pageCount) return false
             return try {
                 module.style()?.motion()?.cancelUnder(pager)
-                native.reportSelection.invoke(keyboard, page)
-                val method = if (ValueAnimator.areAnimatorsEnabled()) native.smooth else native.jump
-                method.invoke(pager, page)
-                true
+                pages.select(page, ValueAnimator.areAnimatorsEnabled())
             } catch (error: ReflectiveOperationException) {
                 useStockIndicator(error)
                 false
             }
         }
 
+        private fun aimForPage(page: Int): Boolean {
+            if (page !in 0 until pageCount) return false
+            resetGesture()
+            steps.aim(page, adjacent = false)
+            postInvalidateOnAnimation()
+            return true
+        }
+
         override fun performClick(): Boolean {
             val handled = super.performClick()
             val page = tappedPage
             tappedPage = -1
-            return selectPage(page) || handled
+            return aimForPage(page) || handled
         }
 
         override fun getAccessibilityClassName(): CharSequence = "android.widget.SeekBar"
@@ -522,9 +570,48 @@ internal object ToolbarPager {
                 }
                 else -> return super.performAccessibilityAction(action, arguments)
             }
-            if (target in 0 until pageCount) resetGesture()
-            return selectPage(target)
+            return aimForPage(target)
         }
+    }
+}
+
+/** One pending snap at a time. A new finger sample may change the destination, not that snap. */
+internal class ToolbarPageSteps {
+    private var target = -1
+    private var pending = -1
+    private var adjacent = true
+    val active get() = target >= 0
+
+    fun aim(page: Int, adjacent: Boolean) {
+        target = page
+        this.adjacent = adjacent
+    }
+
+    fun dragTo(sample: Float, count: Int) {
+        if (!active) return
+        // Cross different thresholds in each direction so small reversals keep the current target.
+        while (target < count - 1 && sample >= target + .6f) target++
+        while (target > 0 && sample <= target - .6f) target--
+    }
+
+    fun next(page: Int, centered: Boolean, dragging: Boolean): Int {
+        if (!active || pending >= 0 && (!centered || page != pending)) return -1
+        pending = -1
+        if (centered && page == target) {
+            if (!dragging) clear()
+            return -1
+        }
+        pending = when {
+            !centered -> page
+            adjacent -> page + (target - page).coerceIn(-1, 1)
+            else -> target
+        }
+        return pending
+    }
+
+    fun clear() {
+        target = -1
+        pending = -1
     }
 }
 
@@ -591,7 +678,7 @@ private class IndicatorCapsule(private val density: Float) {
     }
 }
 
-// The host has at most three pages, so all dots use the same radius.
+// Both pagers fit within the full-size window of COUI dots.
 private class PageIndicatorTrace(density: Float) {
     val step = 12f * density
     val diameter = 6f * density

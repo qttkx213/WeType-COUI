@@ -246,8 +246,8 @@ final class ClipboardPreviewControls {
             Drawable original = view.getBackground();
             TrackButton button = buttons.get(view);
             if (button != null && original == button.face()) continue;
-            // Lift the preview text and face together. The clipboard icon stays in the track.
-            ButtonBackground face = new ButtonBackground(style, view, original, view instanceof TextView);
+            // Lift every track button (preview text, multi-clip entry, lone clipboard icon) so a drag draws unclipped at the root.
+            ButtonBackground face = new ButtonBackground(style, view, original);
             buttons.put(view, new TrackButton(original, face));
             KeyboardStyle.setBackground(view, face);
         }

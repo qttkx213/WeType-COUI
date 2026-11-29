@@ -96,7 +96,12 @@ final class DrawHooks {
             module.intercept(method(ViewGroup.class, "dispatchDraw", void.class, Canvas.class), chain -> {
                 KeyboardStyle style = module.style();
                 View view = (View) chain.getThisObject();
-                if (style == null || !style.isInputRoot(view)) return chain.proceed();
+                if (style == null) return chain.proceed();
+                // The keyword RecyclerView skips draw() when overscroll is disabled.
+                if (view.getId() == KeyboardStyle.CLIPBOARD_KEYWORDS) {
+                    return style.drawClipboardKeywords(chain, (ViewGroup) view, (Canvas) chain.getArg(0));
+                }
+                if (!style.isInputRoot(view)) return chain.proceed();
                 return style.pages().draw(chain, view, (Canvas) chain.getArg(0));
             });
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
@@ -193,10 +198,16 @@ final class DrawHooks {
         MotionEvent event = (MotionEvent) chain.getArg(0);
         KeyboardStyle style = module.style();
         if (style != null && style.isInputRoot(view)) {
+            boolean editorCheckDragged = false;
             try {
                 style.motion().update(view, event);
+                editorCheckDragged = style.trackEditorCheck(event);
             } catch (RuntimeException | LinkageError error) {
                 resetMotion(style, error);
+            }
+            if (editorCheckDragged) {
+                KeyboardControls.cancelNativeTouch(chain, event);
+                return true;
             }
             return chain.proceed();
         }
@@ -234,7 +245,8 @@ final class DrawHooks {
         boolean logo = view instanceof ImageView image && image.getDrawable() instanceof ToolbarLogo;
         Drawable background = view.getBackground();
         ButtonBackground buttonFace = ButtonBackground.find(background);
-        if (!logo && buttonFace == null && !(background instanceof SegmentedTabs)) return chain.proceed();
+        boolean fab = background instanceof CouiFabButton;
+        if (!logo && buttonFace == null && !fab && !(background instanceof SegmentedTabs)) return chain.proceed();
         RectF face = background instanceof SegmentedTabs tabs ? new RectF(tabs.touchBounds())
                 : new RectF(0f, 0f, view.getWidth(), view.getHeight());
         if (buttonFace != null && background instanceof InsetDrawable inset) {
@@ -244,7 +256,8 @@ final class DrawHooks {
         float density = view.getResources().getDisplayMetrics().density;
         float radius = background instanceof SegmentedTabs tabs ? tabs.getOutlineRadius()
                 : KeySurface.radius(face.width(), face.height(), density);
-        if ((buttonFace == null || buttonFace.liftMotion)
+        // The padded confirm wrapper can draw the moving face in-place, with no layer handoff.
+        if (!fab && (buttonFace == null || buttonFace.liftMotion)
                 && style.layers().lift(view, view, face, radius, motion, chain)) return null;
         if (face.isEmpty()) return chain.proceed();
         Canvas canvas = (Canvas) chain.getArg(0);
@@ -342,10 +355,17 @@ final class DrawHooks {
         return chain.proceed();
     }
 
+    static boolean isMainHandwriting(String name) {
+        return (KEYS + "HandWriteKeyboard").equals(name) || (KEYS + "HandWriteFullScreenKeyboard").equals(name);
+    }
+
     private int visibleFill(View keyboard, Object key) throws ReflectiveOperationException {
         int color = (int) fill.invoke(key);
-        if (Color.alpha(color) == 0 && EMOJI_KEYBOARD.equals(keyboard.getClass().getName())
-                && "delete".equals(keyId.invoke(keyData.invoke(key)))) return Color.WHITE;
+        if (Color.alpha(color) == 0) {
+            String name = keyboard.getClass().getName();
+            if ((EMOJI_KEYBOARD.equals(name) || isMainHandwriting(name))
+                    && "delete".equals(keyId.invoke(keyData.invoke(key)))) return Color.WHITE;
+        }
         return color;
     }
 
@@ -365,7 +385,16 @@ final class DrawHooks {
             if (aligned != null) return aligned;
         }
         keyFace.set(rect.left, rect.top, rect.right, bottom);
+        if ((KEYS + "HandWriteKeyboard").equals(view.getClass().getName())
+                && "delete".equals(keyId.invoke(keyData.invoke(key)))) {
+            // Leave space above the rail without changing the native delete icon or vertical hit area.
+            keyFace.inset(0f, handwritingDeleteInset(keyFace.height(), view.getResources().getDisplayMetrics().density));
+        }
         return keyFace;
+    }
+
+    static float handwritingDeleteInset(float height, float density) {
+        return Math.min(6f * density, height * .14f);
     }
 
     private void installCandidateHighlight() throws ReflectiveOperationException {

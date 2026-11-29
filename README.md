@@ -18,13 +18,13 @@
 
 | 项目 | 已验证的配置 |
 | --- | --- |
-| 模块版本 | 0.4.7（32） |
+| 模块版本 | 0.4.8（33） |
 | 手机系统 | ColorOS 17 |
 | 输入法 | 微信输入法 4.0.1（版本码 `59201`，包名 `com.tencent.wetype`） |
 | 框架 | 支持现代模块 API 101 或以上的 LSPosed 环境 |
 
 1. 通过官方渠道单独安装所需版本的微信输入法。
-2. 下载并安装凝光模块 APK，或从源码构建。同签名的 0.4.6 可直接覆盖更新。 [GitHub Releases](https://github.com/qttkx213/WeType-COUI/releases) · [构建说明](BUILD.md)
+2. 下载并安装凝光模块 APK，或从源码构建。同签名的 0.4.7 可直接覆盖更新。 [GitHub Releases](https://github.com/qttkx213/WeType-COUI/releases) · [构建说明](BUILD.md)
 3. 在 LSPosed 管理器中启用「微信输入法凝光」，作用域勾选「微信输入法」。
 4. 停止微信输入法进程，再打开输入框。如果系统换用了其他输入法，在系统设置里重新选择微信输入法。
 

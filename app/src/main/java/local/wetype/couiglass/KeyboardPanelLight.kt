@@ -13,6 +13,8 @@ import com.itos.coui.effect.CouiContour
 
 /** COUI navigation capsule lighting on the IME's window outline. */
 internal class KeyboardPanelLight(private val density: Float, private val dark: Boolean) {
+    // Keep a visible dark rim without bringing the broad inner glow back.
+    private val rimScale = if (dark) .55f else 1f
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -49,7 +51,7 @@ internal class KeyboardPanelLight(private val density: Float, private val dark: 
     }
 
     private fun updateShaders(bounds: Geometry, color: Int) {
-        val inner = if (dark) .045f else .12f
+        val inner = if (dark) 0f else .12f
         val line = if (dark) .86f else .31f
         val surface = Color(color)
         val radii = floatArrayOf(bounds.top, bounds.bottomLeft, bounds.bottomRight)
@@ -62,7 +64,7 @@ internal class KeyboardPanelLight(private val density: Float, private val dark: 
             val contour = contours[index] ?: CouiContour(floating = true).also { contours[index] = it }
             // The full keyboard uses gentler light than the much smaller navigation capsule.
             shaders[index] = contour.shader(Size(bounds.width, bounds.height), density, radii[index],
-                2f, surface, inner, line, .62f)
+                2f, surface, inner, line, .62f * rimScale)
         }
     }
 
@@ -92,7 +94,7 @@ internal class KeyboardPanelLight(private val density: Float, private val dark: 
     private fun drawFallback(canvas: Canvas, shape: Path, width: Float, height: Float, alpha: Int) {
         edge.shader = LinearGradient(width * .12f, 0f, width * .88f, height,
             intArrayOf(0x35FFFFFF, 0x09FFFFFF, 0x2BFFFFFF), floatArrayOf(0f, .52f, 1f), Shader.TileMode.CLAMP)
-        edge.alpha = alpha
+        edge.alpha = (alpha * rimScale).toInt()
         val saved = canvas.save()
         canvas.clipPath(shape)
         canvas.drawPath(shape, edge)

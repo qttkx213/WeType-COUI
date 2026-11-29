@@ -14,8 +14,8 @@ android {
         applicationId = "local.wetype.couiglass"
         minSdk = 31
         targetSdk = 37
-        versionCode = 32
-        versionName = "0.4.7"
+        versionCode = 33
+        versionName = "0.4.8"
     }
 
     buildTypes {

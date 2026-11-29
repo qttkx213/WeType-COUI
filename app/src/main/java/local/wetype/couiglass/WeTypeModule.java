@@ -31,6 +31,7 @@ public final class WeTypeModule extends XposedModule {
     private InputMethodService service;
     private KeyboardStyle style;
     private boolean overlayEditorBackdrop;
+    private static volatile boolean editorContentKept;
 
     @Override public void onModuleLoaded(ModuleLoadedParam param) {
         processName = param.getProcessName();
@@ -95,7 +96,10 @@ public final class WeTypeModule extends XposedModule {
                 return result;
             });
             intercept(hidden, chain -> {
-                if (owns(chain)) style.hide();
+                if (owns(chain)) {
+                    style.hide();
+                    editorContentKept = false;
+                }
                 return chain.proceed();
             });
             intercept(config, chain -> {
@@ -109,6 +113,7 @@ public final class WeTypeModule extends XposedModule {
                     style = null;
                     service = null;
                     overlayEditorBackdrop = false;
+                    editorContentKept = false;
                 }
                 return chain.proceed();
             });
@@ -184,11 +189,12 @@ public final class WeTypeModule extends XposedModule {
     }
 
     private void updateEditorBackdrop(EditorInfo editor) {
-        boolean overlay = editor != null && ("com.oplus.aipaper".equals(editor.packageName)
+        boolean overlay = editorResizesAway(editor)
+                || (editor != null && ("com.oplus.aipaper".equals(editor.packageName)
                 || "com.coloros.note".equals(editor.packageName))
                 && (editor.inputType & (InputType.TYPE_MASK_CLASS | InputType.TYPE_MASK_VARIATION))
                         == (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT)
-                && (editor.imeOptions & EditorInfo.IME_MASK_ACTION) == EditorInfo.IME_ACTION_NONE;
+                && (editor.imeOptions & EditorInfo.IME_MASK_ACTION) == EditorInfo.IME_ACTION_NONE);
         if (editor != null && "com.itos.coui.demo".equals(editor.packageName)
                 && (editor.imeOptions & EditorInfo.IME_MASK_ACTION) == EditorInfo.IME_ACTION_SEARCH) {
             try {
@@ -201,20 +207,32 @@ public final class WeTypeModule extends XposedModule {
                 // Leave layout insets alone when the installed Demo version is unknown.
             }
         }
+        if (!overlay) editorContentKept = false;
         if (overlayEditorBackdrop == overlay) return;
         overlayEditorBackdrop = overlay;
         View decor = imeDecor();
         if (decor != null) decor.requestLayout();
     }
 
+    // X search resizes its window above the keyboard (adjustResize), leaving no app content for
+    // the compositor blur to sample. Keep it full-window like the COUI demo search so the keyboard
+    // overlays instead of squeezing the app, and the blur samples the app rather than wallpaper/black.
+    static boolean editorResizesAway(EditorInfo editor) {
+        return editor != null && "com.twitter.android".equals(editor.packageName)
+                && (editor.imeOptions & EditorInfo.IME_MASK_ACTION) == EditorInfo.IME_ACTION_SEARCH;
+    }
+
     private void keepEditorBackdrop(InputMethodService.Insets insets) {
-        if (!style.canKeepEditorBackdrop() || !service.isInputViewShown() || service.isFullscreenMode()
-                || insets.touchableInsets != InputMethodService.Insets.TOUCHABLE_INSETS_VISIBLE) return;
         View decor = imeDecor();
-        if (decor == null || decor.getHeight() <= insets.contentTopInsets) return;
-        // A nonzero IME inset makes the system slide an opaque keyboard only that far.
-        // With no content inset, Android uses the overlay transition with a fade and slide.
-        insets.contentTopInsets = decor.getHeight();
+        boolean keep = style.canKeepEditorBackdrop() && service.isInputViewShown() && !service.isFullscreenMode()
+                && insets.touchableInsets == InputMethodService.Insets.TOUCHABLE_INSETS_VISIBLE
+                && decor != null && decor.getHeight() > insets.contentTopInsets;
+        if (keep) {
+            // A nonzero IME inset makes the system slide an opaque keyboard only that far.
+            // With no content inset, Android uses the overlay transition with a fade and slide.
+            insets.contentTopInsets = decor.getHeight();
+        }
+        editorContentKept = keep;
     }
 
     private View imeDecor() {
@@ -231,6 +249,8 @@ public final class WeTypeModule extends XposedModule {
     }
 
     KeyboardStyle style() { return style; }
+
+    static boolean editorContentKept() { return editorContentKept; }
 
     void intercept(Method method, Hooker callback) {
         hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(callback);

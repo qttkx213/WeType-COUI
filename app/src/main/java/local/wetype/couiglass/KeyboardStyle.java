@@ -16,6 +16,7 @@ import android.inputmethodservice.InputMethodService;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.Window;
@@ -56,6 +57,8 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     private static final int CANDIDATE_RIGHT = 0x7f09043e;
     static final int CANDIDATE_NORMAL_CONTAINER = 0x7f0900fe;
     private static final int CHOOSER_CARD = 0x7f0904e9;
+    private static final int TOOLBAR_EDITOR = 0x7f0901ad;
+    private static final int EDITOR_COMPLETE_CONTAINER = 0x7f0901b0;
     private static final int CLIPBOARD_TABS = 0x7f090562;
     static final int CANDIDATE_TABS = 0x7f090108;
     private static final int CLIPBOARD_LIST = 0x7f090558;
@@ -64,7 +67,7 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     private static final int CLIPBOARD_ENTRY = 0x7f090144;
     private static final int CLIPBOARD_FOLD_BACK = 0x7f090145;
     private static final int CLIPBOARD_FOLD_FRONT = 0x7f090146;
-    private static final int CLIPBOARD_KEYWORDS = 0x7f090148;
+    static final int CLIPBOARD_KEYWORDS = 0x7f090148;
     private static final int CLIPBOARD_TEXT = 0x7f09013b;
     private static final int CLIPBOARD_ACTION_SCROLL = 0x7f09014a;
     private static final int PHRASE_ENTRY = 0x7f09019e;
@@ -94,6 +97,7 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     private final KeyboardLayers layers = new KeyboardLayers(this);
     private final PageMotion pages = new PageMotion(this);
     private final ListEdgeFade clipboardEdges = new ListEdgeFade();
+    private final ListEdgeFade keywordEdges = new ListEdgeFade(true);
     private final Map<View, AppliedBackground> changed = new WeakHashMap<>();
     private final Consumer<Boolean> blurListener = this::systemBlurChanged;
     private boolean layoutDirty;
@@ -125,6 +129,13 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     private final Rect panelBounds = new Rect();
     private final Rect coveredBounds = new Rect();
     private final Map<View, Float> coveredViews = new WeakHashMap<>();
+    private final int[] editorCheckLocation = new int[2];
+    private View editorCheck;
+    private ViewGroup editorCheckClipParent;
+    private boolean editorCheckTracking;
+    private boolean editorCheckDragged;
+    private float editorCheckDownX;
+    private float editorCheckDownY;
 
     KeyboardStyle(WeTypeModule module, InputMethodService service, Class<?> keyView, Method readDarkSkin) {
         this.module = module;
@@ -159,6 +170,7 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
 
     void observeButton(View view, MotionEvent event, boolean handled) {
         if (!shown || clipboardPreview.observeButton(root, view, event, handled)) return;
+        if (KeyboardChooser.ownsTouch(this, view)) return;
         View target = buttonTarget(view);
         if (target == null || !draws(view)) return;
         // RecyclerView and paged grids can cancel a child while the finger stays on the IME.
@@ -255,6 +267,7 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
             styleClipboardRows(CLIPBOARD_LIST, CLIPBOARD_ENTRY, CLIPBOARD_TEXT);
             styleClipboardRows(PHRASE_LIST, PHRASE_ENTRY, PHRASE_TEXT);
         }
+        if (shown && rootReady) syncToolbarEditor();
         if (shown && rootReady) KeyboardControls.syncNumericTray(this, root);
         if (shown && rootReady) layers.syncCandidateGrid();
         boolean previewLayoutChanged = shown && rootReady
@@ -281,11 +294,7 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
                     actions.invalidate();
                 }
             }
-            if (clipboard) {
-                styleClipboardStack(row, card);
-                View keywords = row.findViewById(CLIPBOARD_KEYWORDS);
-                if (keywords != null && keywords.getVisibility() == View.VISIBLE) setHorizontalScrollFade(keywords, 12);
-            }
+            if (clipboard) styleClipboardStack(row, card);
         }
     }
 
@@ -328,18 +337,27 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
             parent = parent.getParent() instanceof View view ? view : null;
         }
         if (parent == null || parent == overlayPanel) return chain.proceed();
-        clipboardEdges.setViewport(list);
-        int length = Math.round(20 * list.getResources().getDisplayMetrics().density);
+        return drawFadedItems(chain, list, canvas, clipboardEdges, list.getWidth(), 20);
+    }
+
+    Object drawClipboardKeywords(XposedInterface.Chain chain, ViewGroup list, Canvas canvas) throws Throwable {
+        if (!overlayVisible(CLIPBOARD_PANEL) || list.getWidth() <= 0 || list.getHeight() <= 0) return chain.proceed();
+        return drawFadedItems(chain, list, canvas, keywordEdges, list.getHeight(), 12);
+    }
+
+    private static Object drawFadedItems(XposedInterface.Chain chain, ViewGroup list, Canvas canvas,
+                                         ListEdgeFade edges, int crossSize, int limitDp) throws Throwable {
+        edges.setViewport(list);
+        int limit = Math.round(limitDp * list.getResources().getDisplayMetrics().density);
         for (int index = 0; index < list.getChildCount(); index++) {
-            View row = list.getChildAt(index);
-            if (row.getVisibility() == View.VISIBLE) clipboardEdges.include(row.getY(), row.getY() + row.getHeight(), length);
+            View item = list.getChildAt(index);
+            if (item.getVisibility() == View.VISIBLE) edges.include(item, limit);
         }
-        if (!clipboardEdges.active()) return chain.proceed();
-        int width = list.getWidth();
-        int saved = clipboardEdges.save(canvas, width);
+        if (!edges.active()) return chain.proceed();
+        int saved = edges.save(canvas, crossSize);
         try {
             Object result = chain.proceed();
-            clipboardEdges.draw(canvas, width);
+            edges.draw(canvas, crossSize);
             return result;
         } finally {
             canvas.restoreToCount(saved);
@@ -348,10 +366,93 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
 
     static void setHorizontalScrollFade(View view, int dp) {
         int length = Math.round(dp * view.getResources().getDisplayMetrics().density);
-        if (view.getHorizontalFadingEdgeLength() == length) return;
+        if (view.isHorizontalFadingEdgeEnabled() && view.getHorizontalFadingEdgeLength() == length) return;
         view.setHorizontalFadingEdgeEnabled(true);
         view.setFadingEdgeLength(length);
         view.invalidate();
+    }
+
+    boolean trackEditorCheck(MotionEvent event) {
+        int action = event.getActionMasked();
+        View face = editorCheck;
+        if (action == MotionEvent.ACTION_DOWN) {
+            editorCheckTracking = false;
+            editorCheckDragged = false;
+            if (face == null || !visible(face)) return false;
+            // The host dispatches the click from the candidate bar. Track the face at the input root.
+            face.getLocationOnScreen(editorCheckLocation);
+            editorCheckDownX = event.getRawX();
+            editorCheckDownY = event.getRawY();
+            float x = editorCheckDownX - editorCheckLocation[0];
+            float y = editorCheckDownY - editorCheckLocation[1];
+            if (x >= 0 && x < face.getWidth() && y >= 0 && y < face.getHeight()) {
+                editorCheckTracking = true;
+                motion.down(root, face, new Rect(0, 0, face.getWidth(), face.getHeight()), event, 0);
+            }
+            return false;
+        }
+        if (!editorCheckTracking || face == null) return false;
+        if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            editorCheckDragged = true;
+            IconButtonMotion.Press press = motion.sample(face);
+            if (press != null && press.getPointerId() >= 0) press.release(null);
+        } else if (!editorCheckDragged && (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP)) {
+            int slop = ViewConfiguration.get(face.getContext()).getScaledTouchSlop();
+            editorCheckDragged = Math.abs(event.getRawX() - editorCheckDownX) > slop
+                    || Math.abs(event.getRawY() - editorCheckDownY) > slop;
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) editorCheckTracking = false;
+        return action == MotionEvent.ACTION_UP && editorCheckDragged;
+    }
+
+    private void syncToolbarEditor() {
+        View grid = root.findViewById(TOOLBAR_EDITOR);
+        View face = grid != null && visible(grid) && inToolbarEditor(grid)
+                ? root.findViewById(EDITOR_COMPLETE_CONTAINER) : null;
+        if (face != editorCheck) restoreEditorCheck();
+        if (face == null || !visible(face)) return;
+        Drawable original = face.getBackground();
+        if (!(original instanceof CouiFabButton)) {
+            if (CouiFabButton.hostColor(original) == null) return;
+            replace(face, original, new CouiFabButton(this, face, original), false);
+        }
+        editorCheck = face;
+        if (face.getParent() instanceof ViewGroup parent && parent.getClipToPadding()) {
+            editorCheckClipParent = parent;
+            parent.setClipToPadding(false);
+        }
+    }
+
+    private void restoreEditorCheck() {
+        editorCheckTracking = false;
+        if (editorCheck != null) {
+            motion.cancelUnder(editorCheck);
+            AppliedBackground background = changed.remove(editorCheck);
+            if (background != null) reset(editorCheck, background);
+            editorCheck = null;
+        }
+        if (editorCheckClipParent != null) {
+            editorCheckClipParent.setClipToPadding(true);
+            editorCheckClipParent = null;
+        }
+    }
+
+    boolean inToolbarEditor(View view) {
+        for (View current = view; current != null && current != root;
+                current = current.getParent() instanceof View parent ? parent : null) {
+            if (INLINE_TOOLBAR.equals(current.getClass().getName())) return true;
+        }
+        return false;
+    }
+
+    private boolean isEditorPlate(View view) {
+        return inToolbarEditor(view) && !view.isClickable()
+                && view.getWidth() >= root.getWidth() * .85f
+                && view.getHeight() >= root.getWidth() * .2f;
+    }
+
+    private static boolean isTransparentPlate(Drawable drawable) {
+        return drawable instanceof ColorDrawable color && color.getColor() == Color.TRANSPARENT;
     }
 
     private View candidateActionIn(View wrapper) {
@@ -498,6 +599,7 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
             if (current != background.replacement && visible(view)
                     && (background.panel || background.replacement instanceof SegmentedTabs
                         || background.replacement instanceof SymbolCategories
+                        || background.replacement instanceof CouiFabButton
                         || hasTabBackground(current) && insideSegmentedTabs(view))) return true;
         }
         return false;
@@ -543,6 +645,7 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
         for (Map.Entry<View, AppliedBackground> entry : changed.entrySet()) reset(entry.getKey(), entry.getValue());
         changed.clear();
         restoreLogo();
+        restoreEditorCheck();
         overlayPanel = null;
         toolbarSlot.setEmpty();
         restoreCoveredViews();
@@ -730,7 +833,8 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
         Zone zone = surfaceZone(name, parentZone);
         if (view != root) {
             Drawable original = view.getBackground();
-            Drawable control = KeyboardControls.background(this, view, original);
+            Drawable control = ToolbarEditor.background(this, view, original);
+            if (control == null) control = KeyboardControls.background(this, view, original);
             boolean boundary = zone != parentZone;
             boolean clipboardEntry = zone == Zone.CLIPBOARD && (id == CLIPBOARD_ENTRY || id == PHRASE_ENTRY);
             if (view.getId() == LOGO_ICON && view instanceof ImageView image) styleLogo(image);
@@ -745,14 +849,18 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
                 }
             } else if (clipboardEntry) {
                 styleClipboardEntry(view, original, id == CLIPBOARD_ENTRY ? CLIPBOARD_TEXT : PHRASE_TEXT);
-            } else if (id == CHOOSER_CARD && inChooser(view)) {
-                if (!(original instanceof GroupCard)) {
-                    replace(view, original, new GroupCard(this, view, false), false);
+            } else if (id == CHOOSER_CARD && (inChooser(view) || inToolbarEditor(view))) {
+                // Separated option cards replace the single connected plate.
+                if (original != null && !isTransparentPlate(original)) {
+                    replace(view, original, new ColorDrawable(Color.TRANSPARENT), true);
                 }
             } else if (isButton(view, zone, boundary) && !KeyboardBackdrop.isBlurDrawable(original)) {
                 replaceButton(view, original);
-            } else if (ownsPanel && (switchPlate || boundary || isKeyboardPanel(view, name) || isChooserPlate(view))
-                    && isFlatBackground(original)) {
+            } else if (ownsPanel && ((switchPlate || boundary || isKeyboardPanel(view, name)
+                    || isChooserPlate(view)) && isFlatBackground(original)
+                    // The handwrite skin is a layered drawable over the shared blur, separate from the ink view.
+                    || (DrawHooks.isMainHandwriting(name) || isEditorPlate(view)) && hasTabBackground(original)
+                    && !KeyboardBackdrop.isBlurDrawable(original))) {
                 replace(view, original, new ColorDrawable(Color.TRANSPARENT), true);
             }
         }

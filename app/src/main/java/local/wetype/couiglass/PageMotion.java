@@ -147,6 +147,8 @@ final class PageMotion {
     private String expectedOverlay;
     private String inlineTool;
     private long waitUntil;
+    private View coveredToolPage;
+    private float coveredToolPageAlpha;
 
     PageMotion(KeyboardStyle style) {
         this.style = style;
@@ -208,11 +210,19 @@ final class PageMotion {
                     frame = direction == Direction.OPEN && to == Page.HANDWRITE_TOOL ? pages.handwriteGridFrame : null;
                     if (frame == null) frame = capture(module, pages, root, drawChildren);
                 }
+                // Leaving an upper-tool overlay: give the grid back before the host remounts pages.
+                if (pages.coveredToolPage != null && to != Page.TOOL) pages.restoreCoveredToolPage();
                 if (frame == null) pages.clearAnimation();
                 Object result = chain.proceed(arguments);
                 if (frame != null && root == style.animationRoot()) {
                     View view = (View) currentView.invoke(instance);
                     pages.start(root, frame, direction, view, expected);
+                }
+                // The host keeps the function grid mounted under the emoji page; hide the live grid
+                // so the cross-fade fades its snapshot out instead of double-drawing both pages.
+                if (direction == Direction.OPEN && from == Page.TOOLS && to == Page.TOOL
+                        && root == style.animationRoot()) {
+                    pages.coverToolPage(root, toolsGrid);
                 }
                 return result;
             } finally {
@@ -575,7 +585,35 @@ final class PageMotion {
         navigation.clear();
         inlineTool = null;
         handwriteGridFrame = null;
+        restoreCoveredToolPage();
         clearAnimation();
+    }
+
+    // The host mounts emoji and other upper-tool pages without removing the function grid below.
+    // The grid is frozen into the outgoing snapshot, then hidden so it is not also drawn live.
+    private void coverToolPage(View root, Class<?> toolsGrid) {
+        View grid = findToolPage(root, toolsGrid);
+        if (grid == null || grid == coveredToolPage) return;
+        coveredToolPage = grid;
+        coveredToolPageAlpha = grid.getAlpha();
+        grid.setAlpha(0f);
+    }
+
+    private void restoreCoveredToolPage() {
+        if (coveredToolPage == null) return;
+        coveredToolPage.setAlpha(coveredToolPageAlpha);
+        coveredToolPage = null;
+    }
+
+    private static View findToolPage(View view, Class<?> toolsGrid) {
+        if (toolsGrid.isInstance(view)) return view;
+        if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View found = findToolPage(group.getChildAt(i), toolsGrid);
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
 
     private void clearAnimation() {

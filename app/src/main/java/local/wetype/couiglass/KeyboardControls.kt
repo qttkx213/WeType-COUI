@@ -29,20 +29,27 @@ import kotlin.math.roundToInt
 internal object KeyboardControls {
     private const val HOST = "com.tencent.wetype.plugin.hld."
     private const val EMOJI_KEYBOARD = HOST + "keyboard.selfdraw.S11EmojiKeyboard"
-    private const val NUMBER_KEYBOARD = HOST + "keyboard.selfdraw.S4NumberKeyboard"
     private const val EMOJI_BAR = 0x7f090497
     private const val EMOJI_ITEM = 0x7f09020a
-    private const val SYMBOL_STRIP = 0x7f090498
     private const val SYMBOL_LIST = 0x7f0904af
     private const val SYMBOL_LABEL = 0x7f090552
-    private const val SYMBOL_STRIP_KEY = "S4_recycleview"
     private const val NUMERIC_RETRY_DELAY_MS = 250L
     private var host: HostControls? = null
     private var rebindSymbolCells: ((ViewGroup) -> Unit)? = null
     private var nativeNumeric: NativeNumeric? = null
+    private var handwritingTrayEnabled = false
     private var numericTray: NumericTray? = null
     private var failedStock: WeakReference<ViewGroup>? = null
     private var retryNumericAfter = 0L
+
+    private enum class TrayLayout(
+        val keyboardClass: String, val stripId: Int, val stripKey: String,
+        val numberedKeys: String?, val lowerKey: String,
+    ) {
+        NUMBER(HOST + "keyboard.selfdraw.S4NumberKeyboard", 0x7f090498, "S4_recycleview", "S4_key_", "S4_key_0"),
+        STROKE(HOST + "keyboard.selfdraw.S7StrokeT9Keyboard", 0x7f09055e, "S7_recycleview", "S7_key_", "symbol"),
+        HANDWRITING(HOST + "keyboard.selfdraw.HandWriteKeyboard", 0x7f09027a, "hw_symbol_recyclerview", null, "enter"),
+    }
 
     @JvmStatic
     @Throws(ReflectiveOperationException::class)
@@ -109,7 +116,7 @@ internal object KeyboardControls {
             module.intercept(DrawHooks.method(buttonDrawer, "b", Void.TYPE, controls.key)) { chain ->
                 val tray = numericTray
                 if (tray?.hidesStock == true && drawerKeyboard.invoke(chain.thisObject) === tray.strip.parent &&
-                    controls.keyId.invoke(controls.keyData.invoke(chain.getArg(0))) == SYMBOL_STRIP_KEY) {
+                    controls.keyId.invoke(controls.keyData.invoke(chain.getArg(0))) == tray.layout.stripKey) {
                     null
                 } else chain.proceed()
             }
@@ -121,10 +128,84 @@ internal object KeyboardControls {
             module.deoptimize(DrawHooks.method(strip, "dispatchDraw", Void.TYPE, Canvas::class.java))
             nativeNumeric = native
         } catch (error: Exception) {
-            module.warn("Using original numeric symbol selector", error)
+            module.warn("Using original symbol selectors", error)
         } catch (error: LinkageError) {
-            module.warn("Using original numeric symbol selector", error)
+            module.warn("Using original symbol selectors", error)
         }
+        // The handwrite strip can turn drags into handwriting before it dispatches to its children.
+        // Keep its native DOWN/UP/CANCEL so the handwriting protection state is still reset.
+        try {
+            val strip = Class.forName(HOST + "oldsymbol.ImeSboAndSybKeysScrollView", false, loader)
+            val touch = DrawHooks.method(strip, "dispatchTouchEvent", Boolean::class.javaPrimitiveType, MotionEvent::class.java)
+            module.intercept(DrawHooks.method(strip, "F", Boolean::class.javaPrimitiveType, MotionEvent::class.java)) { chain ->
+                val tray = numericTray
+                if (tray?.hidesStock == true && tray.layout == TrayLayout.HANDWRITING && tray.strip === chain.thisObject &&
+                    tray.bypassHandwritingMove(chain.getArg(0) as MotionEvent)) false else chain.proceed()
+            }
+            module.deoptimize(touch)
+            handwritingTrayEnabled = true
+        } catch (error: Exception) {
+            module.warn("Using original handwriting symbol selector", error)
+        } catch (error: LinkageError) {
+            module.warn("Using original handwriting symbol selector", error)
+        }
+        try {
+            installHandwritingColumn(module, loader, controls)
+        } catch (error: ReflectiveOperationException) {
+            module.warn("Using original handwriting key widths", error)
+        } catch (error: RuntimeException) {
+            module.warn("Using original handwriting key widths", error)
+        } catch (error: LinkageError) {
+            module.warn("Using original handwriting key widths", error)
+        }
+    }
+
+    private fun installHandwritingColumn(module: WeTypeModule, loader: ClassLoader, controls: HostControls) {
+        val handwriting = Class.forName(TrayLayout.HANDWRITING.keyboardClass, false, loader)
+        val refreshProtection = DrawHooks.method(handwriting, "Z2", Void.TYPE)
+        val layout = DrawHooks.method(controls.keyboard, "onLayout", Void.TYPE, Boolean::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType)
+        module.intercept(layout) { chain ->
+            val keyboard = chain.thisObject as View
+            if (!handwriting.isInstance(keyboard) || module.style() == null) return@intercept chain.proceed()
+            val strip = keyboard.findViewById<View>(TrayLayout.HANDWRITING.stripId) ?: return@intercept chain.proceed()
+            val footer = controls.findKey.invoke(keyboard, "enter", false) ?: return@intercept chain.proceed()
+            val rail = controls.findKey.invoke(keyboard, TrayLayout.HANDWRITING.stripKey, false)
+                ?: return@intercept chain.proceed()
+            val delete = controls.findKey.invoke(keyboard, "delete", false) ?: return@intercept chain.proceed()
+            val edge = controls.keyBounds.invoke(footer) as Rect
+            val width = (chain.getArg(3) as Int) - (chain.getArg(1) as Int)
+            if (edge.isEmpty || edge.left < 0 || edge.right > width) return@intercept chain.proceed()
+            val oldLeft = strip.left
+            val oldWidth = strip.width
+            val railFace = controls.keyBounds.invoke(rail) as Rect
+            val deleteFace = controls.keyBounds.invoke(delete) as Rect
+            val deleteHit = controls.hitBounds.invoke(delete) as Rect
+            if (railFace.isEmpty || deleteFace.isEmpty || deleteHit.isEmpty) return@intercept chain.proceed()
+            // The host lays out the strip from the self-drawn key rect. Update both drawing and hit geometry.
+            alignColumn(railFace, edge)
+            alignColumn(controls.hitBounds.invoke(rail) as Rect, edge)
+            alignColumn(deleteFace, edge)
+            val deleteHitChanged = alignColumn(deleteHit, edge)
+            if (strip.measuredWidth != edge.width() && strip.measuredHeight > 0) {
+                strip.measure(View.MeasureSpec.makeMeasureSpec(edge.width(), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(strip.measuredHeight, View.MeasureSpec.EXACTLY))
+            }
+            val result = chain.proceed()
+            if (oldLeft != strip.left || oldWidth != strip.width || deleteHitChanged) {
+                // Recompute the native no-ink regions from the new bounds after layout.
+                refreshProtection.invoke(keyboard)
+            }
+            result
+        }
+    }
+
+    private fun alignColumn(rect: Rect, edge: Rect): Boolean {
+        if (rect.left == edge.left && rect.right == edge.right) return false
+        rect.left = edge.left
+        rect.right = edge.right
+        return true
     }
 
     @JvmStatic
@@ -140,7 +221,8 @@ internal object KeyboardControls {
         }
         if (strip == null || stock == null || frame == null) return
         updateNumericTray(stock) {
-            val tray = numericTray ?: NumericTray(style, strip, stock, native).also { numericTray = it }
+            val tray = numericTray ?: NumericTray(style, strip, stock, native,
+                TrayLayout.entries.first { it.stripId == strip.id }).also { numericTray = it }
             if (!tray.sync()) {
                 releaseNumericTray()
                 return
@@ -171,8 +253,10 @@ internal object KeyboardControls {
 
     private fun visibleNumericStrip(view: View): ViewGroup? {
         if (view.visibility != View.VISIBLE || view.alpha == 0f || view !is ViewGroup) return null
-        if (view.javaClass.name == NUMBER_KEYBOARD) {
-            return view.findViewById<ViewGroup>(SYMBOL_STRIP)?.takeIf {
+        val layout = TrayLayout.entries.firstOrNull { it.keyboardClass == view.javaClass.name }
+        if (layout != null) {
+            if (layout == TrayLayout.HANDWRITING && !handwritingTrayEnabled) return null
+            return view.findViewById<ViewGroup>(layout.stripId)?.takeIf {
                 it.parent === view && it.visibility == View.VISIBLE && it.alpha != 0f
             }
         }
@@ -203,7 +287,7 @@ internal object KeyboardControls {
         retryNumericAfter = SystemClock.uptimeMillis() + NUMERIC_RETRY_DELAY_MS
         releaseNumericTray()
         if (firstFailure) {
-            nativeNumeric?.module?.warn("Could not mount numeric symbol tray; will retry", error)
+            nativeNumeric?.module?.warn("Could not mount symbol tray; will retry", error)
             stock.postInvalidateDelayed(NUMERIC_RETRY_DELAY_MS)
         }
     }
@@ -235,7 +319,8 @@ internal object KeyboardControls {
         }
     }
 
-    internal fun cancelNativeTouch(chain: XposedInterface.Chain, event: MotionEvent) {
+    @JvmStatic
+    fun cancelNativeTouch(chain: XposedInterface.Chain, event: MotionEvent) {
         val cancel = MotionEvent.obtain(event)
         try {
             cancel.action = MotionEvent.ACTION_CANCEL
@@ -589,38 +674,66 @@ internal object KeyboardControls {
             Int::class.javaPrimitiveType)
         private val bind = DrawHooks.method(symbolHolder, "a", Void.TYPE, Any::class.java)
         private val itemView = holder.getField("itemView")
-        private val digitToStock = Matrix()
+        private val keyboardToStock = Matrix()
         private val face = RectF()
 
         fun adapter(list: ViewGroup): Any? = getAdapter.invoke(list)?.takeIf(adapterClass::isInstance)
 
         fun data(adapter: Any): List<*> = (getData.invoke(adapter) as List<*>).toList()
 
-        data class DigitLayout(val fill: Int, val top: Int, val bottom: Int, val gap: Int)
+        data class Geometry(val fill: Int, val top: Int, val bottom: Int, val pageGap: Int)
 
-        fun digitLayout(keyboard: View, stock: View): DigitLayout? {
+        fun geometry(keyboard: View, stock: View, layout: TrayLayout): Geometry? {
             // The replacement shares the stock RecyclerView's FrameLayout slot.
-            KeyboardLayers.localToRoot(keyboard, stock, digitToStock)
-            val first = controls.findKey.invoke(keyboard, "S4_key_1", false) ?: return null
+            KeyboardLayers.localToRoot(keyboard, stock, keyboardToStock)
+            val lower = controls.findKey.invoke(keyboard, layout.lowerKey, false)
+            val lowerTop = if (lower != null && readFace(keyboard, lower)) face.top.roundToInt() else null
+            val prefix = layout.numberedKeys
+            if (prefix == null) {
+                // The right column is a native handwriting protection area. Do not grow its hit box.
+                val top = stock.paddingTop
+                val bottom = minOf(stock.height - stock.paddingBottom, lowerTop ?: stock.height)
+                if (bottom <= top) return null
+                val abc = controls.findKey.invoke(keyboard, "abc", false)
+                val fill = abc?.let { keyFill.invoke(it) as Int } ?: Color.WHITE
+                val minimumGap = (4f * stock.resources.displayMetrics.density).roundToInt()
+                val delete = controls.findKey.invoke(keyboard, "delete", false)
+                if (lowerTop != null && delete != null && readFace(keyboard, delete, insetDelete = true)) {
+                    val deleteBottom = face.bottom.roundToInt()
+                    // Match all three visible gaps without expanding into the native writing area.
+                    val gap = maxOf(minimumGap, top - deleteBottom, lowerTop - bottom)
+                    val menuTop = deleteBottom + gap
+                    val pageBottom = lowerTop - gap
+                    if (pageBottom - menuTop > gap) return Geometry(fill, menuTop, pageBottom, gap)
+                }
+                return Geometry(fill, top, bottom, minimumGap)
+            }
+            val first = controls.findKey.invoke(keyboard, "${prefix}1", false) ?: return null
             if (!readFace(keyboard, first)) return null
             val top = face.top.roundToInt().coerceAtLeast(0)
-            val fourth = controls.findKey.invoke(keyboard, "S4_key_4", false) ?: return null
+            val fourth = controls.findKey.invoke(keyboard, "${prefix}4", false) ?: return null
             if (!readFace(keyboard, fourth)) return null
             val fourthBottom = face.bottom
-            val seventh = controls.findKey.invoke(keyboard, "S4_key_7", false) ?: return null
+            val seventh = controls.findKey.invoke(keyboard, "${prefix}7", false) ?: return null
             if (!readFace(keyboard, seventh)) return null
             val bottom = face.bottom.roundToInt()
             if (bottom <= top) return null
-            val gap = (face.top - fourthBottom).roundToInt().coerceIn(0, (bottom - top) / 4)
-            return DigitLayout(keyFill.invoke(first) as Int, top, bottom, gap)
+            // Match the gap below the third row, using the gap above it if the footer is unavailable.
+            val validGap = 0..(bottom - top) / 4
+            val pageGap = lowerTop?.let { it - bottom }?.takeIf { it in validGap }
+                ?: (face.top - fourthBottom).roundToInt().coerceIn(validGap)
+            return Geometry(keyFill.invoke(first) as Int, top, bottom, pageGap)
         }
 
-        private fun readFace(keyboard: View, key: Any): Boolean {
+        private fun readFace(keyboard: View, key: Any, insetDelete: Boolean = false): Boolean {
             val bounds = controls.keyBounds.invoke(key) as Rect
             face.set(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(),
                 controls.faceBottom(keyboard, key, bounds))
+            if (insetDelete) {
+                face.inset(0f, DrawHooks.handwritingDeleteInset(face.height(), keyboard.resources.displayMetrics.density))
+            }
             if (face.isEmpty) return false
-            digitToStock.mapRect(face)
+            keyboardToStock.mapRect(face)
             return !face.isEmpty
         }
 
@@ -634,13 +747,13 @@ internal object KeyboardControls {
 
     private class NumericTray(
         private val style: KeyboardStyle, val strip: ViewGroup, val stock: ViewGroup, private val native: NativeNumeric,
+        val layout: TrayLayout,
     ) : LinearLayout(stock.context) {
         private val density = resources.displayMetrics.density
         private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
         private val chinese = resources.configuration.locales[0].language == "zh"
         private val transparent = ColorDrawable(Color.TRANSPARENT)
-        private val keyboardToStock = Matrix()
-        private val lowerKeyFace = RectF()
+        private var handwritingDownTime = -1L
         private var stockBackground: Drawable? = null
         private var stockStripBottomPadding = strip.paddingBottom
         private var appliedStripBottomPadding: Int? = null
@@ -699,7 +812,8 @@ internal object KeyboardControls {
             }
         }.apply {
             isFocusable = true
-            addView(nextLabel, FrameLayout.LayoutParams(-1, -1))
+            addView(nextLabel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
             // Keep the face in this view while the click updates its label and the menu's layout.
             background = ButtonBackground(style, this, null, false)
             setOnClickListener {
@@ -723,16 +837,34 @@ internal object KeyboardControls {
             addView(next, numericRowParams())
         }
 
+        fun bypassHandwritingMove(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val frame = parentView() ?: return false
+                    val x = event.x + strip.scrollX - frame.x + frame.scrollX - this.x
+                    val y = event.y + strip.scrollY - frame.y + frame.scrollY - this.y
+                    handwritingDownTime = if (isShown && x >= 0f && x < width && y >= 0f && y < height) {
+                        event.downTime
+                    } else -1L
+                }
+                MotionEvent.ACTION_MOVE -> return handwritingDownTime == event.downTime
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> handwritingDownTime = -1L
+            }
+            return false
+        }
+
         fun sync(): Boolean {
             if (stock.visibility == GONE || !hidesStock && stock.visibility != VISIBLE) return false
             val frame = stock.parentView() ?: return false
             val keyboard = strip.parentView() ?: return false
             // A mounted tray keeps its last measured layout through a native relayout.
-            if (stock.width <= 0 || hidesStock && (stock.isLayoutRequested || keyboard.isLayoutRequested)) return hidesStock
+            if (stock.width <= 0 || stock.height <= 0 ||
+                hidesStock && (stock.isLayoutRequested || keyboard.isLayoutRequested)) return hidesStock
             val adapter = native.adapter(stock) ?: return false
             val data = native.data(adapter)
-            if (data.isEmpty()) return false
-            val digit = native.digitLayout(keyboard, stock) ?: return hidesStock
+            // The host can temporarily use this same adapter for syllables; leave those to its own UI.
+            if (data.isEmpty() || layout != TrayLayout.NUMBER && data.any { it !is String }) return false
+            val geometry = native.geometry(keyboard, stock, layout) ?: return hidesStock
             val stockTop = (frame.y + stock.y).roundToInt()
             val stripHeightFromStock = strip.height - stockTop
             if (strip.paddingBottom != appliedStripBottomPadding) stockStripBottomPadding = strip.paddingBottom
@@ -740,16 +872,18 @@ internal object KeyboardControls {
             val availableHeight = originalHeight - stock.paddingTop - stock.paddingBottom
             if (availableHeight <= 0) return hidesStock
 
-            // The stock scroller reserves a footer inset that can stop above the last digit's face.
-            val bottomPadding = (stripHeightFromStock - digit.bottom).coerceIn(0, stockStripBottomPadding)
-            setStripBottomPadding(bottomPadding)
-            appliedStripBottomPadding = bottomPadding
+            if (layout.numberedKeys != null) {
+                // The stock scroller's footer inset can stop above the last digit or stroke key's face.
+                val bottomPadding = (stripHeightFromStock - geometry.bottom).coerceIn(0, stockStripBottomPadding)
+                setStripBottomPadding(bottomPadding)
+                appliedStripBottomPadding = bottomPadding
+            }
             // Keep the stock row's touch height when possible. A short tray still has a symbol and a page button.
             val nativeHeight = stock.getChildAt(0)?.height?.takeIf { it > 0 }?.toFloat() ?: 48f * density
             val slots = (availableHeight / nativeHeight).roundToInt().coerceAtLeast(2)
             val perPage = if (data.size <= slots) slots else slots - 1
-            val pageGap = if (data.size > slots) pageGap(keyboard, digit) else 0
-            updateLayout(digit, perPage, pageGap)
+            val pageGap = if (data.size > slots) geometry.pageGap else 0
+            updateLayout(geometry, perPage, pageGap)
             val dark = style.dark()
             if (this.adapter === adapter && entries == data && rowsPerPage == perPage && this.dark == dark) {
                 menu.clearRowBackgrounds()
@@ -797,22 +931,11 @@ internal object KeyboardControls {
             this.pageCount = pageCount
         }
 
-        private fun pageGap(keyboard: View, digit: NativeNumeric.DigitLayout): Int {
-            val controls = host ?: return digit.gap
-            val lowerKey = controls.findKey.invoke(keyboard, "S4_key_0", false) ?: return digit.gap
-            lowerKeyFace.set(controls.keyBounds.invoke(lowerKey) as Rect)
-            if (lowerKeyFace.isEmpty) return digit.gap
-            KeyboardLayers.localToRoot(keyboard, stock, keyboardToStock).mapRect(lowerKeyFace)
-            // The pager ends at 7's bottom. Mirror the gap below it on both sides of the pager.
-            val gap = lowerKeyFace.top.roundToInt() - digit.bottom
-            return if (gap in 0..(digit.bottom - digit.top) / 4) gap else digit.gap
-        }
-
-        private fun updateLayout(digit: NativeNumeric.DigitLayout, perPage: Int, pageGap: Int) {
-            val bottom = (stock.height - digit.bottom).coerceAtLeast(0)
-            if (paddingLeft != stock.paddingLeft || paddingTop != digit.top ||
+        private fun updateLayout(geometry: NativeNumeric.Geometry, perPage: Int, pageGap: Int) {
+            val bottom = (stock.height - geometry.bottom).coerceAtLeast(0)
+            if (paddingLeft != stock.paddingLeft || paddingTop != geometry.top ||
                 paddingRight != stock.paddingRight || paddingBottom != bottom) {
-                setPadding(stock.paddingLeft, digit.top, stock.paddingRight, bottom)
+                setPadding(stock.paddingLeft, geometry.top, stock.paddingRight, bottom)
             }
             val menuLayout = menu.layoutParams as LayoutParams
             if (menuLayout.weight != perPage.toFloat()) {
@@ -824,8 +947,8 @@ internal object KeyboardControls {
                 nextLayout.topMargin = pageGap
                 next.layoutParams = nextLayout
             }
-            menu.setDigitFill(digit.fill)
-            (next.background as? ButtonBackground)?.setDigitFill(digit.fill)
+            menu.setDigitFill(geometry.fill)
+            (next.background as? ButtonBackground)?.setDigitFill(geometry.fill)
         }
 
         private fun setStripBottomPadding(bottom: Int) {

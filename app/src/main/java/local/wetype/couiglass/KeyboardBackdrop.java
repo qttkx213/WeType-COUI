@@ -3,6 +3,8 @@
  */
 package local.wetype.couiglass;
 
+import android.content.Context;
+import android.content.ContextWrapper;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Point;
@@ -13,6 +15,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.DrawableWrapper;
 import android.graphics.drawable.LayerDrawable;
+import android.inputmethodservice.InputMethodService;
 import android.util.Log;
 import android.view.RoundedCorner;
 import android.view.View;
@@ -20,6 +23,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -58,7 +62,7 @@ final class KeyboardBackdrop {
             return false;
         }
         float density = root.getResources().getDisplayMetrics().density;
-        boolean blur = enabled && !blurFailed && root.isHardwareAccelerated();
+        boolean blur = enabled && !blurFailed && root.isHardwareAccelerated() && !lacksSampleableContent();
         Corners nextCorners = corners(density);
         Drawable background = root.getBackground();
         if (installedRoot == null || background != installedRoot) originalRoot = background;
@@ -104,6 +108,23 @@ final class KeyboardBackdrop {
         originalWindow = null;
         installedRoot = null;
         installedWindow = null;
+    }
+
+    // adjustResize editors that the overlay compat is not currently keeping full-window leave no
+    // app content behind the keyboard, so the compositor blur would sample wallpaper/black. Fall
+    // back to the opaque neutral base using the same corner geometry instead.
+    private boolean lacksSampleableContent() {
+        return WeTypeModule.editorResizesAway(editorInfo()) && !WeTypeModule.editorContentKept();
+    }
+
+    private EditorInfo editorInfo() {
+        Context context = root.getContext();
+        while (context != null) {
+            if (context instanceof InputMethodService service) return service.getCurrentInputEditorInfo();
+            if (!(context instanceof ContextWrapper wrapper)) break;
+            context = wrapper.getBaseContext();
+        }
+        return null;
     }
 
     private Corners corners(float density) {
