@@ -153,6 +153,10 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     KeyboardLayers layers() { return layers; }
     PageMotion pages() { return pages; }
 
+    boolean clipLiftedPreview(View view, Rect clip, ListEdgeFade fade) {
+        return clipboardPreview.clipLiftedPreview(view, clip, fade);
+    }
+
     boolean fitLiftedPreview(View view, View root, RectF bounds, Matrix correction) {
         return clipboardPreview.fitLiftedPreview(view, root, bounds, correction);
     }

@@ -1,19 +1,20 @@
 package local.wetype.couiglass
 
+import android.animation.ValueAnimator
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.InsetDrawable
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.animation.AnimationUtils
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.OverScroller
+import io.github.libxposed.api.XposedInterface
 import kotlin.math.roundToInt
 
-/** Adapts the editor in 59201 without changing its slots, content views or click listeners. */
+/** Adapts the 59201 editor while keeping its native card views and click listeners. */
 internal object ToolbarEditor {
     private const val HOST = "com.tencent.wetype.plugin.hld.view."
     private const val OWNER = HOST + "settingkeyboard.S10SettingCustomToolbarView"
@@ -22,12 +23,10 @@ internal object ToolbarEditor {
     private const val FIRST_ROW = 0x7f0901aa
     private const val SECOND_ROW = 0x7f0901ab
     private const val TRACK = 0x7f0901ae
+    private const val COLUMN = 0x7f0901af
     private const val DOT_ROW = 0x7f0901b7
     private const val ICON = 0x7f09048c
     private const val ICON_CAPSULE = 0x7f09048d
-
-    // The native HorizontalScrollView jumps instead of animating smooth calls <= 250ms apart.
-    private const val SCROLL_GAP_MS = 250L
 
     fun isCard(view: View): Boolean {
         if (view.javaClass.name != CARD) return false
@@ -49,8 +48,7 @@ internal object ToolbarEditor {
         }
         if (!isCard(view) || KeyboardBackdrop.isBlurDrawable(original)) return null
         if (ButtonBackground.find(original) != null) return original
-        val inset = (4f * view.resources.displayMetrics.density).roundToInt()
-        return InsetDrawable(ButtonBackground(style, view, original), inset, 0, inset, 0)
+        return ButtonBackground(style, view, original)
     }
 
     private class BareBadge : ColorDrawable(Color.TRANSPARENT)
@@ -78,59 +76,95 @@ internal object ToolbarEditor {
     fun install(module: WeTypeModule, loader: ClassLoader) {
         val owner = Class.forName(OWNER, false, loader)
         val type = Class.forName(HOST + "toolbar.S10CustomToolbarHorizontalScrollView", false, loader)
-        val render = DrawHooks.method(owner, "g", Void.TYPE, View::class.java, Bundle::class.java,
-            Boolean::class.javaPrimitiveType)
-        val pageCount = DrawHooks.method(owner, "getPageCount", Int::class.javaPrimitiveType)
-        val report = DrawHooks.method(owner, "D", Void.TYPE, Int::class.javaPrimitiveType)
+        val card = Class.forName(CARD, false, loader)
+        val scrollView = HorizontalScrollView::class.java
+        val int = Int::class.javaPrimitiveType
+        val boolean = Boolean::class.javaPrimitiveType
+        val render = DrawHooks.method(owner, "g", Void.TYPE, View::class.java, Bundle::class.java, boolean)
+        val adjust = DrawHooks.method(owner, "a", Void.TYPE, boolean)
+        val pageCount = DrawHooks.method(owner, "getPageCount", int)
+        val itemConfig = DrawHooks.method(owner, "getItemConfig", List::class.java)
+        val itemViews = DrawHooks.method(owner.superclass, "getItemViews", List::class.java)
+        val report = DrawHooks.method(owner, "D", Void.TYPE, int)
         val nativePage = type.getDeclaredField("b").apply { isAccessible = true } // currentPage
         val offsets = type.getDeclaredField("c").apply { isAccessible = true } // viewList
-        val measure = DrawHooks.method(type, "onMeasure", Void.TYPE,
-            Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-        val layoutBadge = DrawHooks.method(Class.forName(CARD, false, loader), "K", Void.TYPE)
-        val touch = DrawHooks.method(type, "onTouchEvent", Boolean::class.javaPrimitiveType, MotionEvent::class.java)
-        val intercept = DrawHooks.method(HorizontalScrollView::class.java, "onInterceptTouchEvent",
-            Boolean::class.javaPrimitiveType, MotionEvent::class.java)
-        val smoothBy = DrawHooks.method(HorizontalScrollView::class.java, "smoothScrollBy", Void.TYPE,
-            Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+        val scroller = scrollView.getDeclaredField("mScroller").apply { isAccessible = true }
+        val measure = DrawHooks.method(type, "onMeasure", Void.TYPE, int, int)
+        val reset = DrawHooks.method(type, "b", Void.TYPE)
+        val bind = DrawHooks.method(card, "J", Void.TYPE, int, CharSequence::class.java, boolean, boolean, String::class.java)
+        val touch = DrawHooks.method(type, "onTouchEvent", boolean, MotionEvent::class.java)
+        val baseTouch = DrawHooks.method(scrollView, "onTouchEvent", boolean, MotionEvent::class.java)
+        val finishTouch = module.getInvoker(baseTouch).setType(XposedInterface.Invoker.Type.ORIGIN)
+        val intercept = DrawHooks.method(scrollView, "onInterceptTouchEvent", boolean, MotionEvent::class.java)
+        val fling = DrawHooks.method(scrollView, "fling", Void.TYPE, int)
 
+        module.intercept(adjust) { chain ->
+            val result = chain.proceed()
+            val editor = chain.thisObject as View
+            if (panelOf(editor) != null) configureColumn(editor)
+            result
+        }
+        module.intercept(pageCount) { chain ->
+            val editor = chain.thisObject as View
+            if (panelOf(editor) == null) chain.proceed()
+            else ToolbarEditorGrid.pageCount((itemConfig.invoke(editor) as List<*>).size)
+        }
+        module.intercept(bind) { chain ->
+            val view = chain.thisObject as View
+            val title = chain.getArg(4) as? String
+            if (title == null || !isCard(view)) return@intercept chain.proceed()
+            val editor = generateSequence(view) { it.parent as? View }.firstOrNull { it.javaClass.name == OWNER }
+            if (panelOf(editor) == null) {
+                return@intercept chain.proceed()
+            }
+            // Use the ordinary card's single-line label; keep the old capsule title for accessibility.
+            val label = chain.getArg(1)
+            view.contentDescription = "$label, $title"
+            chain.proceed(arrayOf(chain.getArg(0), label, chain.getArg(2), chain.getArg(3), null))
+        }
         module.intercept(render) { chain ->
             val result = chain.proceed()
             val editor = chain.thisObject as View
-            if ((editor.parent as? View)?.id != ToolbarPager.PANEL) return@intercept result
-            val pager = editor.findViewById<View>(PAGER) as? HorizontalScrollView
-            if (pager != null && type.isInstance(pager)) {
-                val old = ToolbarPager.indicatorFor(pager)
-                val dots = editor.findViewById<ViewGroup>(DOT_ROW)
-                if (old != null) {
-                    old.yieldToNative()
-                    (old.pages as? ScrollPages)?.align()
-                } else if (dots != null) {
-                    @Suppress("UNCHECKED_CAST")
-                    val anchors = offsets.get(pager) as MutableList<Int>
-                    val pages = ScrollPages(pager, anchors, { pageCount.invoke(editor) as Int },
-                        { nativePage.getInt(pager) }, { page ->
-                            nativePage.setInt(pager, page)
-                            report.invoke(editor, page)
-                        })
-                    ToolbarPager.mountIndicator(module, pages, dots)
-                    pager.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> pages.alignAfterLayout() }
-                    pager.requestLayout()
-                }
+            val panel = panelOf(editor) ?: return@intercept result
+            val pager = editor.findViewById<View>(PAGER) as? HorizontalScrollView ?: return@intercept result
+            if (!type.isInstance(pager)) return@intercept result
+            configureColumn(editor)
+            val old = ToolbarPager.indicatorFor(pager)
+            val dots = editor.findViewById<ViewGroup>(DOT_ROW)
+            if (old != null) {
+                old.yieldToNative()
+                (old.pages as? ScrollPages)?.align()
+            } else if (dots != null) {
+                @Suppress("UNCHECKED_CAST")
+                val anchors = offsets.get(pager) as MutableList<Int>
+                val pages = ScrollPages(pager, scroller.get(pager) as OverScroller, anchors,
+                    { (itemViews.invoke(editor) as List<*>).filterIsInstance<View>() },
+                    { ToolbarPager.functionGrid(panel) }, { nativePage.getInt(pager) }, { page ->
+                        nativePage.setInt(pager, page)
+                        report.invoke(editor, page)
+                    })
+                ToolbarPager.mountIndicator(module, pages, dots, ToolbarPager.functionIndicatorAnchor(panel))
+                pager.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> pages.alignAfterLayout() }
+                pager.requestLayout()
             }
             result
         }
         module.intercept(measure) { chain ->
             val pager = chain.thisObject as HorizontalScrollView
             val pages = editorPages(pager) ?: return@intercept chain.proceed()
-            val spec = chain.getArg(0) as Int
-            val grid = if (View.MeasureSpec.getMode(spec) == View.MeasureSpec.EXACTLY) {
-                val stride = View.MeasureSpec.getSize(spec) - pager.paddingLeft - pager.paddingRight
-                reflow(pager, stride, pages.count) { layoutBadge.invoke(it) }
-            } else null
+            val grid = reflow(pages, chain.getArg(0) as Int, chain.getArg(1) as Int)
             val result = chain.proceed()
-            // The host rebuilds viewList in every onMeasure. Replace it only once the full strip fits.
+            // The host rebuilds viewList in every onMeasure. Keep its offsets on the same grid.
             pages.measured(grid)
             result
+        }
+        module.intercept(reset) { chain ->
+            val pager = chain.thisObject as HorizontalScrollView
+            ToolbarPager.indicatorFor(pager)?.let {
+                it.yieldToNative()
+                it.pages.stop()
+            }
+            chain.proceed()
         }
         module.intercept(intercept) { chain ->
             val pager = chain.thisObject as HorizontalScrollView
@@ -142,61 +176,95 @@ internal object ToolbarEditor {
             result
         }
         module.intercept(touch) { chain ->
-            val action = (chain.getArg(0) as MotionEvent).actionMasked
-            if (action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL) return@intercept chain.proceed()
-            val pages = editorPages(chain.thisObject as HorizontalScrollView) ?: return@intercept chain.proceed()
-            val before = pages.smoothCalls
-            val result = chain.proceed()
-            // Native "next" does nothing at the last page, even if a reversed drag left it off-anchor.
-            if (pages.smoothCalls == before) pages.finishDrag()
+            val event = chain.getArg(0) as MotionEvent
+            if (event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL) {
+                return@intercept chain.proceed()
+            }
+            val pages = editorPages(chain.thisObject as HorizontalScrollView)?.takeIf { it.ready }
+                ?: return@intercept chain.proceed()
+            // Bypass the editor's 10%-distance release. The platform still ends the drag and
+            // supplies its fling velocity; a slow or canceled drag settles to the closest page.
+            val result = finishTouch.invokeSpecial(pages.view, event)
+            if (pages.idle) pages.settle(0)
             result
         }
-        module.intercept(smoothBy) { chain ->
+        module.intercept(fling) { chain ->
             val pager = chain.thisObject as HorizontalScrollView
-            if (type.isInstance(pager)) editorPages(pager)?.smoothStarted()
-            chain.proceed()
+            val pages = if (type.isInstance(pager)) editorPages(pager) else null
+            if (pages?.settle(chain.getArg(0) as Int) == true) null else chain.proceed()
         }
+    }
+
+    private fun panelOf(editor: View?): View? = (editor?.parent as? View)?.takeIf { it.id == ToolbarPager.PANEL }
+
+    private fun configureColumn(editor: View) {
+        val column = editor.findViewById<ViewGroup>(COLUMN) ?: return
+        val params = column.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+        // The function pager uses the entire keyboard width, with its top inset already set
+        // by the host. The editor added side margins and a second top inset on top of that.
+        if (params.leftMargin != 0 || params.rightMargin != 0 || params.marginStart != 0 || params.marginEnd != 0) {
+            params.leftMargin = 0
+            params.rightMargin = 0
+            params.marginStart = 0
+            params.marginEnd = 0
+            column.layoutParams = params
+        }
+        if (column.paddingTop != 0) column.setPadding(column.paddingLeft, 0, column.paddingRight, column.paddingBottom)
     }
 
     private fun editorPages(pager: HorizontalScrollView): ScrollPages? =
         if (pager.id == PAGER) ToolbarPager.indicatorFor(pager)?.pages as? ScrollPages else null
 
-    private fun reflow(
-        pager: HorizontalScrollView, stride: Int, count: Int, layoutBadge: (View) -> Unit,
-    ): ToolbarEditorGrid? {
+    private fun reflow(pages: ScrollPages, widthSpec: Int, heightSpec: Int): ToolbarEditorGrid? {
+        if (View.MeasureSpec.getMode(widthSpec) != View.MeasureSpec.EXACTLY) return null
+        val pager = pages.view
         val track = pager.getChildAt(0) as? LinearLayout ?: return null
         val first = track.getChildAt(0) as? LinearLayout ?: return null
         val second = track.getChildAt(1) as? LinearLayout ?: return null
         if (track.id != TRACK || first.id != FIRST_ROW || second.id != SECOND_ROW) return null
+        val cards = pages.readCards().filter { it.parent === first || it.parent === second }
+        val stride = View.MeasureSpec.getSize(widthSpec) - pager.paddingLeft - pager.paddingRight
+        val inset = track.paddingLeft + track.paddingRight
+        if (cards.isEmpty() || stride - inset < 4) return null
+        val height = if (View.MeasureSpec.getMode(heightSpec) == View.MeasureSpec.UNSPECIFIED) Int.MAX_VALUE
+            else View.MeasureSpec.getSize(heightSpec) - pager.paddingTop - pager.paddingBottom - track.paddingTop - track.paddingBottom
+        if (height < 2) return null
+        // In shortcut entry the function grid may not have been laid out yet. Use the
+        // normal proportions (200px cards, 48px gaps on the 1080px keyboard).
+        val spacing = pages.readSpacing() ?: ToolbarPager.FunctionGrid(stride * 200 / 1080, stride * 48 / 1080, stride * 48 / 1080)
+        val grid = ToolbarEditorGrid(stride, inset, cards.size, spacing.size, spacing.columnGap, height, spacing.rowGap)
+        if (grid.size <= 0) return null
+
         val rows = listOf(first, second)
-        val gutter = track.paddingLeft + track.paddingRight
-        val longestRow = rows.maxOf { row -> (0 until row.childCount).count { isCard(row.getChildAt(it)) } }
-        if (longestRow == 0 || stride - gutter < 4) return null
-        val grid = ToolbarEditorGrid(stride, gutter, longestRow + 1) // the first card in each row takes two slots
-        if (grid.count != count) return null
-        for (row in rows) {
-            val rowParams = row.layoutParams
-            if (rowParams.width != grid.rowWidth) {
-                rowParams.width = grid.rowWidth
-                row.layoutParams = rowParams
+        val arranged = cards.withIndex().groupBy { grid.row(it.index) }
+        if (rows.withIndex().any { (index, row) ->
+                val items = arranged[index].orEmpty()
+                row.childCount != items.size || items.indices.any { row.getChildAt(it) !== items[it].value }
+            }) {
+            // Move the actual cards in config order. The plain native filler Views have no action.
+            rows.forEach { it.removeAllViews() }
+            cards.forEachIndexed { index, view -> rows[grid.row(index)].addView(view) }
+        }
+        for ((index, row) in rows.withIndex()) {
+            val params = row.layoutParams as LinearLayout.LayoutParams
+            val top = if (index == 0) 0 else grid.rowGap
+            if (params.width != grid.rowWidth || params.height != grid.size || params.weight != 0f || params.topMargin != top) {
+                params.width = grid.rowWidth
+                params.height = grid.size
+                params.weight = 0f
+                params.topMargin = top
+                row.layoutParams = params
             }
-            var slot = 0
             var end = 0
-            for (index in 0 until row.childCount) {
-                val item = row.getChildAt(index)
-                val params = item.layoutParams as LinearLayout.LayoutParams
-                val span = if (!isCard(item)) 0 else if (slot == 0) 2 else 1
-                val start = if (span == 0) end else grid.start(slot)
-                val width = grid.cardWidth(slot, span)
-                val resized = params.width != width
-                if (resized || params.marginStart != start - end) {
-                    params.width = width
-                    params.marginStart = start - end
-                    item.layoutParams = params
-                    if (span == 2 && resized) layoutBadge(item) // K() centers the native wide title using LP.width
+            for ((slot, item) in arranged[index].orEmpty()) {
+                val child = item.layoutParams as LinearLayout.LayoutParams
+                val start = grid.start(slot)
+                if (child.width != grid.size || child.marginStart != start - end) {
+                    child.width = grid.size
+                    child.marginStart = start - end
+                    item.layoutParams = child
                 }
-                slot += span
-                end = start + width
+                end = start + grid.size
             }
         }
         return grid
@@ -204,41 +272,32 @@ internal object ToolbarEditor {
 
     private class ScrollPages(
         override val view: HorizontalScrollView,
+        private val scroller: OverScroller,
         private val anchors: MutableList<Int>,
-        private val readCount: () -> Int,
+        val readCards: () -> List<View>,
+        val readSpacing: () -> ToolbarPager.FunctionGrid?,
         private val readSelection: () -> Int,
         private val reportSelection: (Int) -> Unit,
     ) : ToolbarPager.Pages {
         private var grid: ToolbarEditorGrid? = null
         private var alignOnLayout = false
-        private var lastSmoothScroll = -SCROLL_GAP_MS - 1
-        var smoothCalls = 0
-            private set
-        override val count get() = readCount()
-        override val idle get() = AnimationUtils.currentAnimationTimeMillis() - lastSmoothScroll > SCROLL_GAP_MS
-        override val rtl = false // The host's viewList is indexed by physical scrollX, even in a mirrored layout.
+        val ready get() = grid != null
+        override val count get() = grid?.count ?: 0
+        override val idle get() = scroller.isFinished
+        override val rtl = false // The native editor stores physical scrollX offsets.
 
         init {
+            view.layoutDirection = View.LAYOUT_DIRECTION_LTR
             view.isHorizontalFadingEdgeEnabled = false
-            // computeScroll() can advance after pre-draw; place the track in the same scroll callback.
-            view.setOnScrollChangeListener { _, x, _, _, _ -> placeTrack(x) }
         }
 
         fun measured(layout: ToolbarEditorGrid?) {
             val previous = grid
             grid = layout?.takeIf { view.getChildAt(0)?.measuredWidth == it.stride * it.count }
-            placeTrack(view.scrollX)
             val ready = grid ?: return
-            alignOnLayout = alignOnLayout || previous == null || ready.stride != previous.stride || ready.count != previous.count
+            alignOnLayout = alignOnLayout || previous?.stride != ready.stride || previous.count != ready.count
             anchors.clear()
             repeat(ready.count) { anchors.add(ready.offset(it)) }
-        }
-
-        private fun placeTrack(scrollX: Int) {
-            val track = view.getChildAt(0) ?: return
-            val gutter = minOf(track.paddingLeft, track.paddingRight)
-            // Move the real views together so their touch coordinates follow the visible cards.
-            track.translationX = grid?.let { scrollX - it.visibleOffset(scrollX, gutter) } ?: 0f
         }
 
         fun alignAfterLayout() {
@@ -248,71 +307,71 @@ internal object ToolbarEditor {
         }
 
         fun align() {
-            val x = offset(readSelection()) ?: return
-            // A smooth call inside the native gap also aborts the old scroller on resize/reopen.
-            if (!idle) view.smoothScrollTo(x, 0) else view.scrollTo(x, 0)
-            placeTrack(view.scrollX)
+            if (ready) select(readSelection().coerceIn(0, count - 1), animate = false)
         }
 
-        fun finishDrag() {
-            val x = offset(readSelection()) ?: return
-            if (view.scrollX != x) view.smoothScrollTo(x, 0)
+        fun settle(velocityX: Int): Boolean {
+            val layout = grid ?: return false
+            return select(layout.snapPage(view.scrollX, velocityX), ValueAnimator.areAnimatorsEnabled())
         }
 
-        override fun position(count: Int): Float? = grid?.takeIf { it.count == count }?.position(view.scrollX)
+        override fun position(count: Int): Float? {
+            val layout = grid?.takeIf { it.count == count } ?: return null
+            // Sample the ScrollView's own scroller before the pre-draw indicator reads scrollX.
+            if (!idle) view.computeScroll()
+            return layout.position(view.scrollX)
+        }
 
-        override fun centered(page: Int, position: Float) = view.scrollX == offset(page)
+        override fun centered(page: Int, position: Float) = view.scrollX == grid?.offset(page)
+        override fun stop() { scroller.forceFinished(true) }
 
         override fun select(page: Int, animate: Boolean): Boolean {
-            val x = offset(page) ?: return false
-            reportSelection(page)
-            if (animate) {
-                smoothStarted()
-                view.smoothScrollTo(x, 0)
+            val x = anchors.getOrNull(page)?.takeIf { ready } ?: return false
+            if (readSelection() != page) reportSelection(page)
+            val dx = x - view.scrollX
+            if (animate && dx != 0) {
+                // Use the ScrollView's scroller directly so quick consecutive snaps never fall
+                // into smoothScrollTo's 250ms jump path.
+                scroller.startScroll(view.scrollX, 0, dx, 0)
+                view.postInvalidateOnAnimation()
             } else {
+                stop()
                 view.scrollTo(x, 0)
             }
             return true
         }
-
-        fun smoothStarted() {
-            smoothCalls++
-            val time = AnimationUtils.currentAnimationTimeMillis()
-            if (lastSmoothScroll == time) return
-            lastSmoothScroll = time
-            // The scroller can already be on the correct pixel before the native gap expires.
-            view.postInvalidateDelayed(SCROLL_GAP_MS + 16L)
-        }
-
-        private fun offset(page: Int): Int? = if (grid == null) null else anchors.getOrNull(page)
     }
 }
 
-/** Positions relative to the track's leading padding (already supplied by the host). */
-internal class ToolbarEditorGrid(val stride: Int, gutter: Int, columns: Int) {
-    val count = (columns + 3) / 4
-    val rowWidth = stride * count - gutter
-    private val usable = stride - gutter
-    private val tailColumns = (columns - 1) % 4 + 1
-    private val tailInset = (usable - edge(tailColumns)) / 2
+/** Each page is a row-major 4×2 grid, relative to the track's leading padding. */
+internal class ToolbarEditorGrid(
+    val stride: Int, inset: Int, items: Int, preferredSize: Int, preferredGap: Int, height: Int, preferredRowGap: Int,
+) {
+    val count = pageCount(items)
+    val rowWidth = stride * count - inset
+    private val usable = stride - inset
+    private val gap = minOf(preferredGap, usable / 8)
+    val rowGap = minOf(preferredRowGap, height / 4)
+    val size = minOf(preferredSize, (usable - gap * (COLUMNS - 1)) / COLUMNS, (height - rowGap) / 2)
+    private val leading = (usable - size * COLUMNS - gap * (COLUMNS - 1)) / 2
 
-    private fun edge(column: Int): Int = usable * column / 4
-
-    fun start(slot: Int): Int {
-        val page = slot / 4
-        return offset(page) + edge(slot % 4) + if (page == count - 1) tailInset else 0
-    }
-
-    fun cardWidth(slot: Int, span: Int): Int = edge(slot % 4 + span) - edge(slot % 4)
-
+    fun row(item: Int): Int = item % PAGE_SIZE / COLUMNS
+    fun start(item: Int): Int = offset(item / PAGE_SIZE) + leading + item % COLUMNS * (size + gap)
     fun offset(page: Int): Int = page * stride
-
     fun position(scrollX: Int): Float = (scrollX.toFloat() / stride).coerceIn(0f, count - 1f)
 
-    /** Swap whole pages at the midpoint, sliding each page only within its side gutters. */
-    fun visibleOffset(scrollX: Int, sideGutter: Int): Float {
-        val position = position(scrollX)
-        val page = position.roundToInt()
-        return offset(page) + (position - page) * sideGutter
+    /** Like PagerSnapHelper: closest center, or the next center in the fling direction. */
+    fun snapPage(scrollX: Int, velocityX: Int): Int {
+        val x = scrollX.coerceIn(0, offset(count - 1))
+        val left = x / stride
+        val remainder = x % stride
+        val advance = remainder != 0 && (velocityX > 0 || velocityX == 0 && remainder > stride / 2)
+        return left + if (advance) 1 else 0
+    }
+
+    companion object {
+        private const val COLUMNS = 4
+        private const val PAGE_SIZE = 2 * COLUMNS
+        fun pageCount(items: Int): Int = ((items + PAGE_SIZE - 1) / PAGE_SIZE).coerceAtLeast(1)
     }
 }

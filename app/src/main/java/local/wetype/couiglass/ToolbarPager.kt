@@ -80,6 +80,29 @@ internal object ToolbarPager {
         return false
     }
 
+    internal fun functionIndicatorAnchor(panel: View): View? = panel.findViewById(DOT_ROW)
+
+    internal data class FunctionGrid(val size: Int, val columnGap: Int, val rowGap: Int)
+
+    /** Read the actual four-column layout without touching the logo pager or its adapter. */
+    internal fun functionGrid(panel: View): FunctionGrid? {
+        val pager = panel.findViewById<ViewGroup>(PAGER) ?: return null
+        for (index in 0 until pager.childCount) {
+            val page = pager.getChildAt(index)
+            val top = page.findViewById<ViewGroup>(FIRST_PAGE_ROW) ?: continue
+            val bottom = page.findViewById<ViewGroup>(SECOND_PAGE_ROW) ?: continue
+            if (top.childCount != 4 || bottom.childCount == 0) continue
+            val first = top.getChildAt(0)
+            val next = top.getChildAt(1)
+            val lower = bottom.getChildAt(0)
+            if (!isPagerCard(first) || !isPagerCard(next) || first.width <= 0 || first.width != next.width || lower.height <= 0) continue
+            val gap = maxOf(first.left, next.left) - minOf(first.right, next.right)
+            val rowGap = bottom.top + lower.top - top.top - first.bottom
+            if (gap >= 0 && rowGap >= 0) return FunctionGrid(first.width, gap, rowGap)
+        }
+        return null
+    }
+
     // The host can reapply its skin to existing cards without rebinding a page.
     @JvmStatic
     fun needsCardRepair(style: KeyboardStyle, root: View): Boolean {
@@ -193,7 +216,7 @@ internal object ToolbarPager {
         return null
     }
 
-    internal fun mountIndicator(module: WeTypeModule, pages: Pages, dots: ViewGroup) {
+    internal fun mountIndicator(module: WeTypeModule, pages: Pages, dots: ViewGroup, alignTo: View? = null) {
         val column = pages.view.parent as? View ?: return
         val container = column.parent as? ViewGroup ?: return
         val anchor = if (dots.parent === column) column else dots
@@ -201,7 +224,7 @@ internal object ToolbarPager {
         if (index < 0 || indicatorFor(pages.view) != null) return
         val density = dots.resources.displayMetrics.density
         // Keep the stock row as the measured anchor, with room around the capsule for its spring.
-        container.addView(Indicator(module, pages, dots, column), index + 1, ViewGroup.LayoutParams(
+        container.addView(Indicator(module, pages, dots, column, alignTo), index + 1, ViewGroup.LayoutParams(
             (96f * density).roundToInt(), (48f * density).roundToInt(),
         ))
     }
@@ -258,6 +281,7 @@ internal object ToolbarPager {
         val pages: Pages,
         private val stockRow: ViewGroup,
         private val column: View,
+        private val alignTo: View?,
     ) : View(stockRow.context) {
         private val pager get() = pages.view
         private val density = resources.displayMetrics.density
@@ -265,6 +289,7 @@ internal object ToolbarPager {
         private val glass = IndicatorCapsule(density)
         private val glassBounds = RectF()
         private val pressBounds = Rect()
+        private val location = IntArray(2)
         private val motion = IconButtonMotion()
         private val slop = min(ViewConfiguration.get(context).scaledTouchSlop.toFloat(), trace.step / 3f)
         private var stockAlpha = 1f
@@ -351,7 +376,7 @@ internal object ToolbarPager {
             }
             val inColumn = stockRow.parent === column
             val centerX = (if (inColumn) column.x else 0f) + stockRow.x + stockRow.width / 2f
-            val centerY = (if (inColumn) column.y else 0f) + stockRow.y + stockRow.height / 2f
+            val centerY = referenceCenterY() ?: ((if (inColumn) column.y else 0f) + stockRow.y + stockRow.height / 2f)
             val indicatorTop = centerY - height / 2f
             translationX = centerX - width / 2f - left
             translationY = indicatorTop - top
@@ -372,6 +397,17 @@ internal object ToolbarPager {
                 invalidate()
             }
             advance(current)
+        }
+
+        private fun referenceCenterY(): Float? {
+            val anchor = alignTo?.takeIf { it.isLaidOut && it.height > 0 } ?: return null
+            val localParent = parent as? View ?: return null
+            val referenceParent = anchor.parent as? View ?: return null
+            if (referenceParent.width != localParent.width || referenceParent.height != localParent.height) return null
+            anchor.getLocationInWindow(location)
+            val center = location[1] + anchor.height / 2f
+            localParent.getLocationInWindow(location)
+            return center - location[1]
         }
 
         private fun showIndicator(show: Boolean) {

@@ -29,6 +29,7 @@ final class ClipboardPreviewControls {
     private final int[] position = new int[2];
     private final Matrix coordinateMapping = new Matrix();
     private final float[] mappedPoint = new float[2];
+    private final RectF viewportInButton = new RectF();
     private final RectF chevron = new RectF();
     private final Drawable clearIcon = new ColorDrawable(Color.TRANSPARENT);
     private HorizontalScrollView track;
@@ -254,6 +255,23 @@ final class ClipboardPreviewControls {
         return relayout;
     }
 
+    boolean clipLiftedPreview(View view, Rect clip, ListEdgeFade fade) {
+        clip.setEmpty();
+        if (track == null || viewport.isEmpty() || !buttons.containsKey(view)) return false;
+        viewportInButton.set(track.getPaddingLeft(), 0,
+                viewport.right - track.getPaddingRight(), viewport.bottom);
+        KeyboardLayers.localToRoot(track, view, coordinateMapping).mapRect(viewportInButton);
+        int width = view.getWidth();
+        int left = Math.max(0, Math.round(viewportInButton.left));
+        int right = Math.min(width, Math.round(viewportInButton.right));
+        if (right <= left || (left == 0 && right == width)) return false;
+        // Lift the visible slice, with the same text size and fading edge as the scroll view.
+        clip.set(left, 0, right, view.getHeight());
+        fade.setViewport(left, right);
+        fade.include(0, width, track.getHorizontalFadingEdgeLength());
+        return true;
+    }
+
     // Both the lifted render node and its blur mask use this root-space correction.
     boolean fitLiftedPreview(View view, View root, RectF bounds, Matrix correction) {
         TrackButton button = buttons.get(view);
@@ -269,7 +287,7 @@ final class ClipboardPreviewControls {
         }
         if (right <= 0f || bottom <= 0f) return false;
 
-        // Normally only translation is needed. An overwide key fits as one piece.
+        // The bounds have already been clipped to the visible slice. Only fit spring overshoot.
         float scale = Math.min(1f, Math.min(right / bounds.width(), bottom / bounds.height()));
         float left = Math.max(0f, Math.min(bounds.left, right - bounds.width() * scale));
         float top = Math.max(0f, Math.min(bounds.top, bottom - bounds.height() * scale));

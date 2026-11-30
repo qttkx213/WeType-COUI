@@ -35,13 +35,19 @@ final class ListEdgeFade {
 
     void setViewport(ViewGroup list) {
         boolean padded = list.getClipToPadding();
-        start = padded ? (horizontal ? list.getPaddingLeft() : list.getPaddingTop()) : 0;
-        end = horizontal ? list.getWidth() - (padded ? list.getPaddingRight() : 0)
+        int start = padded ? (horizontal ? list.getPaddingLeft() : list.getPaddingTop()) : 0;
+        int end = horizontal ? list.getWidth() - (padded ? list.getPaddingRight() : 0)
                 : list.getHeight() - (padded ? list.getPaddingBottom() : 0);
         if (list.getLocalVisibleRect(visible)) {
             start = Math.max(start, horizontal ? visible.left : visible.top);
             end = Math.min(end, horizontal ? visible.right : visible.bottom);
         }
+        setViewport(start, end);
+    }
+
+    void setViewport(int start, int end) {
+        this.start = start;
+        this.end = end;
         startFade = endFade = 0f;
     }
 

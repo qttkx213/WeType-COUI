@@ -44,62 +44,64 @@ class ToolbarPagerTest {
         assertEquals(3, next(1))
     }
 
-    @Test fun editorRowsFillWholeViewportsEvenWithOddWidths() {
-        val stride = 1009
-        val inset = 28
-        val grid = ToolbarEditorGrid(stride, 2 * inset, columns = 16)
-        assertEquals(4, grid.count)
-        assertEquals(4 * stride, grid.rowWidth + 2 * inset)
-        assertEquals(grid.start(2), grid.cardWidth(0, 2)) // wide card ends at the third column
+    @Test fun editorUsesFourEqualCardsPerRow() {
+        val grid = editorGrid(23)
+        assertEquals(3, grid.count)
+        assertEquals(200, grid.size)
+        assertEquals(48, grid.rowGap)
+        assertEquals(3 * grid.stride, grid.rowWidth + 56)
         for (page in 0 until grid.count) {
-            val slot = 4 * page
-            assertEquals(page * stride, grid.start(slot))
-            val right = inset + grid.start(slot + 3) + grid.cardWidth(slot + 3, 1)
-            assertEquals(grid.offset(page) + stride - inset, right)
-        }
-        assertEquals(2.5f, grid.position(grid.offset(2) + stride / 2), .001f)
-        assertEquals(3f, grid.position(grid.offset(3)), .001f)
-    }
-
-    @Test fun editorCentersSparseTailWithoutChangingCardSizeOrBorrowingFromPreviousPage() {
-        val stride = 1008
-        val inset = 28
-        for (tail in 1..3) {
-            val grid = ToolbarEditorGrid(stride, 2 * inset, columns = 12 + tail)
-            val last = grid.offset(3)
-            val left = inset + grid.start(12) - last
-            val right = inset + grid.start(11 + tail) + grid.cardWidth(11 + tail, 1) - last
-            assertEquals(4, grid.count)
-            assertEquals(grid.rowWidth + 2 * inset - stride, last)
-            assertEquals(left, stride - right)
-            assertEquals(grid.cardWidth(4, 1), grid.cardWidth(12, 1))
-            assertTrue(inset + grid.start(11) + grid.cardWidth(11, 1) < last)
-        }
-    }
-
-    @Test fun editorShowsOnlyWholeCardsThroughoutTheSwipe() {
-        val stride = 1009
-        val left = 27
-        val right = 29
-        val gutter = minOf(left, right)
-        for (columns in 13..16) {
-            val grid = ToolbarEditorGrid(stride, left + right, columns)
-            for (x in -gutter..(grid.offset(grid.count - 1) + gutter)) {
-                val page = ((x + stride / 2) / stride).coerceIn(0, grid.count - 1)
-                val visibleLeft = grid.visibleOffset(x, gutter)
-                val visibleRight = visibleLeft + stride
-                if (x == grid.offset(page)) assertEquals(x.toFloat(), visibleLeft, 0f)
-                for (slot in 0 until columns) {
-                    if (slot == 1) continue // The wide first card already covers this slot.
-                    val start = left + grid.start(slot)
-                    val end = start + grid.cardWidth(slot, if (slot == 0) 2 else 1)
-                    val valid = if (slot / 4 == page) start >= visibleLeft && end <= visibleRight
-                        else end <= visibleLeft || start >= visibleRight
-                    assertTrue("Scroll $x, slot $slot of $columns", valid)
-                }
+            for (column in 0..3) {
+                val top = 8 * page + column
+                val bottom = top + 4
+                assertEquals(0, grid.row(top))
+                assertEquals(1, grid.row(bottom))
+                assertEquals(40 + 248 * column, grid.start(top) - grid.offset(page))
+                assertEquals(grid.start(top), grid.start(bottom))
             }
         }
     }
+
+    @Test fun editorSingleItemTailStartsInTheTopLeft() {
+        for (fullPages in 1..3) {
+            val last = fullPages * 8
+            val grid = editorGrid(last + 1, stride = 1081)
+            assertEquals(fullPages + 1, grid.count)
+            assertEquals(0, grid.row(last))
+            assertEquals(grid.start(0), grid.start(last) - grid.offset(fullPages))
+            assertEquals(grid.offset(fullPages), grid.rowWidth + 56 - grid.stride)
+        }
+    }
+
+    @Test fun editorPagePositionAndCardsUseTheSameContinuousOffset() {
+        val grid = editorGrid(23)
+        val middle = grid.stride / 2
+        assertEquals(0.5f, grid.position(middle), 0f)
+        assertEquals(2f, grid.position(grid.offset(2)), 0f)
+        // At this drag offset, both pages have a card crossing a viewport edge.
+        val scroll = 348
+        val outgoing = 28 + grid.start(1) - scroll
+        val incoming = 28 + grid.start(9) - scroll
+        assertTrue(outgoing < 0 && outgoing + grid.size > 0)
+        assertTrue(incoming < grid.stride && incoming + grid.size > grid.stride)
+        assertEquals(scroll.toFloat() / grid.stride, grid.position(scroll), 0f)
+        assertTrue(grid.position(middle - 1) < 0.5f)
+        assertTrue(grid.position(middle + 1) > 0.5f)
+    }
+
+    @Test fun editorSnapsToTheNearestCenterOrInTheFlingDirection() {
+        val grid = editorGrid(23)
+        val center = grid.offset(1)
+        assertEquals(1, grid.snapPage(center + 200, velocityX = 0))
+        assertEquals(2, grid.snapPage(center + 600, velocityX = 0))
+        assertEquals(2, grid.snapPage(center + 200, velocityX = 1))
+        assertEquals(1, grid.snapPage(center + 600, velocityX = -1))
+        assertEquals(1, grid.snapPage(center, velocityX = 1))
+        assertEquals(0, grid.snapPage(-1, velocityX = -1))
+        assertEquals(2, grid.snapPage(grid.offset(2) + 1, velocityX = 1))
+    }
+
+    private fun editorGrid(items: Int, stride: Int = 1080) = ToolbarEditorGrid(stride, 56, items, 200, 48, 456, 48)
 
     private fun next(page: Int, centered: Boolean = true, dragging: Boolean = false) =
         steps.next(page, centered, dragging)

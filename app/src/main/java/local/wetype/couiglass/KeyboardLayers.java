@@ -30,6 +30,8 @@ final class KeyboardLayers {
     private final List<LiftedKey> foreground = new ArrayList<>();
     private final Path blurMask = new Path();
     private final Path facePath = new Path();
+    private final Path previewClip = new Path();
+    private final ListEdgeFade previewFade = new ListEdgeFade(true);
     private final RectF faceBounds = new RectF();
     private final Matrix previewFit = new Matrix();
     private View root;
@@ -182,16 +184,21 @@ final class KeyboardLayers {
         LiftedKey key = lifted.computeIfAbsent(id, ignored -> new LiftedKey(view));
         key.face.set(face);
         key.radius = radius;
+        boolean clipped = style.clipLiftedPreview(view, key.clip, previewFade);
         float centerX = face.centerX();
         float centerY = face.centerY();
         key.content.setPosition(0, 0, view.getWidth(), view.getHeight());
         RecordingCanvas canvas = key.content.beginRecording();
+        int saved = canvas.getSaveCount();
         try {
             if (press != null) press.transform(canvas, centerX, centerY);
+            if (clipped) previewFade.save(canvas, view.getHeight());
             Object[] arguments = chain.getArgs().toArray();
             arguments[0] = canvas;
             chain.proceed(arguments);
+            if (clipped) previewFade.draw(canvas, view.getHeight());
         } finally {
+            canvas.restoreToCount(saved);
             key.content.endRecording();
         }
         if (press == null) key.transform.reset();
@@ -204,6 +211,11 @@ final class KeyboardLayers {
         localToRoot(key.view, root, key.mapping);
         facePath.set(style.material().outline(face.width(), face.height(), key.radius));
         facePath.offset(face.left, face.top);
+        if (!key.clip.isEmpty()) {
+            previewClip.reset();
+            previewClip.addRect(key.clip.left, key.clip.top, key.clip.right, key.clip.bottom, Path.Direction.CW);
+            facePath.op(previewClip, Path.Op.INTERSECT);
+        }
         facePath.transform(key.transform);
         facePath.transform(key.mapping);
         facePath.computeBounds(faceBounds, true);
@@ -236,6 +248,7 @@ final class KeyboardLayers {
         final View view;
         final RenderNode content = new RenderNode("WeType moving key");
         final RectF face = new RectF();
+        final Rect clip = new Rect();
         float radius;
         final Matrix transform = new Matrix();
         final Matrix mapping = new Matrix();
