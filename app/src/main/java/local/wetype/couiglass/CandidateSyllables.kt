@@ -27,7 +27,7 @@ internal class CandidateSyllables(
     private val stockPaddingBottom = list.paddingBottom
     private val childPosition = native.recycler.getMethod("getChildAdapterPosition", View::class.java)
     private val layoutManager = native.recycler.getMethod("getLayoutManager")
-    // WeType 59201's LinearLayoutManager.scrollToPositionWithOffset.
+    // The host's LinearLayoutManager.scrollToPositionWithOffset.
     private val scrollToOffset = Class.forName(
         "androidx.recyclerview.widget.LinearLayoutManager", false, native.recycler.classLoader,
     ).getMethod("R", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
@@ -117,7 +117,7 @@ internal class CandidateSyllables(
         val firstPosition = firstRow?.let { childPosition.invoke(list, it) as Int } ?: -1
         if (count > 0) {
             // Recycled or unlaid-out rows are not evidence that the footer slot has changed.
-            if (firstRow == null || firstRow.id != ExpandedCandidates.PINYIN_ITEM ||
+            if (firstRow == null || firstRow.hostId != ExpandedCandidates.PINYIN_ITEM ||
                 firstRow.height <= 0 || firstPosition !in 0 until count) return
             if (height != measuredContentHeight) {
                 val measured = native.stride(list, firstRow)
@@ -182,7 +182,7 @@ internal class CandidateSyllables(
         var distance = Float.POSITIVE_INFINITY
         for (index in 0 until list.childCount) {
             val row = list.getChildAt(index)
-            if (row.id != ExpandedCandidates.PINYIN_ITEM || !row.isEnabled || !row.isClickable ||
+            if (row.hostId != ExpandedCandidates.PINYIN_ITEM || !row.isEnabled || !row.isClickable ||
                 row.visibility != View.VISIBLE || x < row.x - tolerance || x >= row.x + row.width + tolerance) continue
             val rowTop = row.y
             val rowBottom = rowTop + row.height

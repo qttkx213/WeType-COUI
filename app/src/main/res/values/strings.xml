@@ -1,4 +1,9 @@
 <resources>
     <string name="module_name">微信输入法凝光</string>
-    <string name="module_description">为微信输入法 4.0.1（59201）提供 COUI 凝光键面和实时背景模糊</string>
+    <string name="module_description">为微信输入法提供 COUI 凝光键面和实时背景模糊</string>
+    <string name="hot_update_switch">禁用微信输入法热更新</string>
+    <string name="hot_update_summary">只阻止微信输入法的 RFix 热补丁。不删除已有文件，不影响应用商店更新。开启后也会错过通过热补丁推送的修复。</string>
+    <string name="hot_update_restart">更改后请强行停止微信输入法，再打开输入框。</string>
+    <string name="hot_update_need_framework">请在 LSPosed 启用凝光并勾选微信输入法，再重新打开此页面。</string>
+    <string name="hot_update_save_failed">未能保存设置，请检查 LSPosed 是否已连接。</string>
 </resources>

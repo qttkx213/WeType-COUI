@@ -1,5 +1,7 @@
 package local.wetype.couiglass;
 
+import static local.wetype.couiglass.HostResources.hostId;
+
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
@@ -236,7 +238,7 @@ final class PageMotion {
         module.intercept(DrawHooks.method(candidate, "onClick", void.class, View.class), chain -> {
             View view = (View) chain.getArg(0);
             if (view == null) return chain.proceed();
-            return switch (view.getId()) {
+            return switch (hostId(view)) {
                 case TOOLBAR_LOGO -> withSource(module, chain, Source.TOOLBAR);
                 case TOOLBAR_BACK -> {
                     KeyboardStyle style = module.style();
@@ -253,7 +255,7 @@ final class PageMotion {
         module.intercept(DrawHooks.method(toolsGrid, "Q0", void.class, int.class, View.class), chain -> {
             KeyboardStyle style = module.style();
             View root = style == null ? null : style.animationRoot();
-            if (root == null || (int) chain.getArg(0) != GRID_HANDWRITE) {
+            if (root == null || HostResources.referenceId((int) chain.getArg(0)) != GRID_HANDWRITE) {
                 return withSource(module, chain, Source.TOOLBAR);
             }
             // The grid closes before the host opens the T9 or T26 finding-words layout.
@@ -265,10 +267,13 @@ final class PageMotion {
                 pages.handwriteGridFrame = null;
             }
         });
-        Class<?> clipboardPreview = Class.forName(prefix + "candidate.t", false, loader);
-        // u(false) opens the clipboard panel from its icon. u(true) opens the preview's separate arrow action.
-        module.intercept(DrawHooks.method(clipboardPreview, "u", void.class, boolean.class), chain ->
-                (boolean) chain.getArg(0) ? chain.proceed() : withSource(module, chain, Source.TOOLBAR));
+        Class<?> clipboardPreview = ClipboardPreviewControls.previewClass();
+        if (clipboardPreview != null) module.installFeature("Clipboard preview page transition", () -> {
+            // false opens the clipboard panel; true opens the preview's separate arrow action.
+            Method open = HostMembers.bySignature(clipboardPreview, void.class, boolean.class);
+            module.intercept(open, chain -> (boolean) chain.getArg(0)
+                    ? chain.proceed() : withSource(module, chain, Source.TOOLBAR));
+        });
         // Clipboard's header back uses Q2. Its internal actions can also call the generic X switch.
         module.intercept(DrawHooks.method(model, "Q2", void.class, boolean.class),
                 chain -> withSource(module, chain, Source.BACK));
@@ -313,7 +318,7 @@ final class PageMotion {
             }
         });
         try {
-            Class<?> settings = Class.forName(prefix + "utils.i1", false, loader);
+            Class<?> settings = HostMembers.settings(loader);
             Method allowsAnimation = DrawHooks.method(settings, "t0", boolean.class);
             module.intercept(allowsAnimation, chain -> {
                 KeyboardStyle style = module.style();
@@ -349,7 +354,7 @@ final class PageMotion {
 
     private static boolean insideToolbar(View view) {
         for (; view != null; view = view.getParent() instanceof View parent ? parent : null) {
-            if (view.getId() == TOOLBAR_LIST) return true;
+            if (hostId(view) == TOOLBAR_LIST) return true;
         }
         return false;
     }
@@ -363,11 +368,9 @@ final class PageMotion {
 
     private static void disableInlineZoom(WeTypeModule module, ClassLoader loader, String prefix, Class<?> toolsGrid)
             throws ReflectiveOperationException {
-        Class<?> zoom = Class.forName(prefix + "utils.K0", false, loader);
-        Class<?> callback = Class.forName(prefix + "utils.K0$b", false, loader);
-        Class<?>[] args = {View.class, View.class, View.class, boolean.class, callback};
-        Method enter = DrawHooks.method(zoom, "m", void.class, args);
-        Method exit = DrawHooks.method(zoom, "o", void.class, args);
+        Method[] zoom = inlineZoomMethods(loader, prefix);
+        Method enter = zoom[0];
+        Method exit = zoom[1];
         XposedInterface.Hooker withoutZoom = chain -> {
             KeyboardStyle style = module.style();
             View background = (View) chain.getArg(0);
@@ -391,6 +394,20 @@ final class PageMotion {
         };
         module.intercept(enter, withoutZoom);
         module.intercept(exit, withoutZoom);
+    }
+
+    private static Method[] inlineZoomMethods(ClassLoader loader, String prefix) throws ReflectiveOperationException {
+        for (String role : new String[]{"utils.K0", "utils.J0"}) {
+            try {
+                String name = prefix + role;
+                Class<?> zoom = Class.forName(name, false, loader);
+                Class<?> callback = Class.forName(name + "$b", false, loader);
+                Class<?>[] args = {View.class, View.class, View.class, boolean.class, callback};
+                return new Method[]{DrawHooks.method(zoom, "m", void.class, args),
+                        DrawHooks.method(zoom, "o", void.class, args)};
+            } catch (ClassNotFoundException | NoSuchMethodException ignored) {}
+        }
+        throw new NoSuchMethodException("WeType inline tool zoom");
     }
 
     private static int requestedScrollIndex(Object callback, Map<Class<?>, Field> cache) throws IllegalAccessException {

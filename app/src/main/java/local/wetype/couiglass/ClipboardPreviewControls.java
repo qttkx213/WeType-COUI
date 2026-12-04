@@ -1,5 +1,8 @@
 package local.wetype.couiglass;
 
+import static local.wetype.couiglass.HostResources.find;
+import static local.wetype.couiglass.HostResources.hostId;
+
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Rect;
@@ -20,7 +23,8 @@ import java.lang.reflect.Method;
 import java.util.IdentityHashMap;
 
 final class ClipboardPreviewControls {
-    private static final String HOST = "com.tencent.wetype.plugin.hld.candidate.t";
+    private static final String HOST = "com.tencent.wetype.plugin.hld.candidate.";
+    private static Class<?> previewClass;
     private static final int ICON = 0x7f090139;
     private final KeyboardStyle style;
     private final IdentityHashMap<View, TrackButton> buttons = new IdentityHashMap<>();
@@ -55,13 +59,28 @@ final class ClipboardPreviewControls {
     private float arrowOffset;
     private int center = -1;
 
+    static void install(ClassLoader loader) throws ReflectiveOperationException {
+        Class<?> candidate = Class.forName(HOST + "ImeCandidateView", false, loader);
+        Class<?> type = candidate.getDeclaredMethod("getClipBoardView").getReturnType();
+        if (!LinearLayout.class.isAssignableFrom(type) || !type.getName().startsWith(HOST)) {
+            throw new NoSuchMethodException("WeType clipboard preview container");
+        }
+        previewClass = type;
+    }
+
+    static Class<?> previewClass() { return previewClass; }
+
+    private static boolean isPreviewContainer(View view) {
+        return previewClass != null && previewClass.isInstance(view);
+    }
+
     ClipboardPreviewControls(KeyboardStyle style) { this.style = style; }
 
     int center() { return center; }
 
     boolean sync(View normal) {
         center = -1;
-        View icon = normal != null && style.visible(normal) ? normal.findViewById(ICON) : null;
+        View icon = normal != null && style.visible(normal) ? find(normal, ICON) : null;
         if (icon == null || !style.visible(icon) || !(icon.getParent() instanceof LinearLayout row)
                 || row.getChildAt(0) != icon) {
             boolean changed = restoreIconMargin();
@@ -81,7 +100,7 @@ final class ClipboardPreviewControls {
         }
         ImageView nextArrow = track == null ? null : findArrow(track);
         boolean changed = track != null && syncTrack(row, icon, nextArrow != null);
-        if ((track != null || HOST.equals(row.getClass().getName()))
+        if ((track != null || isPreviewContainer(row))
                 && row.getChildAt(1) instanceof TextView preview && preview.getVisibility() == View.VISIBLE
                 && preview.getLayoutParams() instanceof LinearLayout.LayoutParams layout
                 && icon.getLayoutParams() instanceof LinearLayout.LayoutParams iconLayout) {
@@ -153,7 +172,7 @@ final class ClipboardPreviewControls {
         if (keyboard == null) return Float.NaN;
         try {
             if (findKey == null) {
-                findKey = keyboard.getClass().getMethod("w1", String.class, boolean.class);
+                findKey = HostMembers.keyLookup(keyboard.getClass());
                 drawBounds = DrawHooks.method(findKey.getReturnType(), "t", Rect.class);
             }
             String id = AlphaKeyLabels.keyPrefix(keyboard.getClass().getName()) + "q";
@@ -199,17 +218,17 @@ final class ClipboardPreviewControls {
     static boolean ownsButton(View view) {
         if (!(view.getParent() instanceof LinearLayout row)) return false;
         if (isTrackButton(view) && trackOf(row) != null) return true;
-        return row.getId() == ICON && entryIcon(row) == view
+        return hostId(row) == ICON && entryIcon(row) == view
                 && row.getParent() instanceof LinearLayout content && trackOf(content) != null;
     }
 
     private static HorizontalScrollView trackOf(LinearLayout row) {
         return row.getParent() instanceof HorizontalScrollView scroll && scroll.getChildAt(0) == row
-                && scroll.getParent() instanceof LinearLayout host && HOST.equals(host.getClass().getName())
+                && scroll.getParent() instanceof LinearLayout host && isPreviewContainer(host)
                 && host.getChildAt(0) == scroll ? scroll : null;
     }
 
-    private static boolean isTrackButton(View view) { return view.getId() == ICON || view instanceof TextView; }
+    private static boolean isTrackButton(View view) { return hostId(view) == ICON || view instanceof TextView; }
 
     private static View entryIcon(View entry) {
         return entry instanceof LinearLayout group && group.getChildCount() == 2

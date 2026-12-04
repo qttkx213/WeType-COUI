@@ -131,7 +131,7 @@ internal class IconButtonMotion(private val invalidateOverlay: (() -> Unit)? = n
                     val parent = child.parent as? ViewGroup ?: break
                     child = parent
                     // The candidate list is clipped to the native slot even while its sibling button moves.
-                    if (parent.id == KeyboardStyle.CANDIDATE_NORMAL_CONTAINER) continue
+                    if (parent.hostId == KeyboardStyle.CANDIDATE_NORMAL_CONTAINER) continue
                     if (!overflowing.add(parent)) break
                 }
             }

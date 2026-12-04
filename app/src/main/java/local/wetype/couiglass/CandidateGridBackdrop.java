@@ -1,5 +1,8 @@
 package local.wetype.couiglass;
 
+import static local.wetype.couiglass.HostResources.find;
+import static local.wetype.couiglass.HostResources.hostId;
+
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
@@ -39,7 +42,7 @@ final class CandidateGridBackdrop {
         module.intercept(draw, chain -> {
             ViewGroup list = (ViewGroup) chain.getThisObject();
             KeyboardStyle style = module.style();
-            if (style == null || list.getId() != SCROLL_LIST) return chain.proceed();
+            if (style == null || hostId(list) != SCROLL_LIST) return chain.proceed();
             Canvas canvas = (Canvas) chain.getArg(0);
             CandidateGridBackdrop grid = style.layers().candidateGrid();
             return list == grid.list ? grid.draw(chain, style, list, canvas)
@@ -50,7 +53,7 @@ final class CandidateGridBackdrop {
         module.hook(drawView).setPriority(XposedInterface.PRIORITY_DEFAULT - 1)
                 .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
                     View view = (View) chain.getThisObject();
-                    if (view.getId() != ExpandedCandidates.DELETE) return chain.proceed();
+                    if (hostId(view) != ExpandedCandidates.DELETE) return chain.proceed();
                     KeyboardStyle style = module.style();
                     if (style == null) return chain.proceed();
                     return style.layers().candidateGrid().drawDelete(chain, view, (Canvas) chain.getArg(0));

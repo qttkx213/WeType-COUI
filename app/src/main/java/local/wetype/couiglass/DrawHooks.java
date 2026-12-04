@@ -1,18 +1,15 @@
 package local.wetype.couiglass;
 
+import static local.wetype.couiglass.HostResources.find;
+
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Insets;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
-import android.graphics.drawable.Drawable;
-import android.graphics.drawable.InsetDrawable;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewGroup;
-import android.widget.ImageView;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -41,7 +38,7 @@ final class DrawHooks {
     private final Method drawRelease;
     private final Method drawKey;
     private final Method selectedKey;
-    private final Method recordKey;
+    private final Method keyLookup;
     private final Method touchEvent;
     private final Class<?> button;
     private final ClassLoader loader;
@@ -58,7 +55,16 @@ final class DrawHooks {
         Class<?> keyboard = Class.forName(KEYS + "o", false, loader);
         owner = method(drawerBase, "c", keyboard);
         bounds = method(button, "t", Rect.class);
-        shifted = method(keyboard, "Y1", boolean.class);
+        Method lookup = null;
+        Method t9 = null;
+        try {
+            lookup = HostMembers.keyLookup(keyboard);
+            t9 = HostMembers.t9Geometry(keyboard, lookup);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+            // The painted bounds still work if only the T9 shadow adjustment is unknown.
+        }
+        keyLookup = lookup;
+        shifted = t9;
         shadowHeight = method(button, "Z", float.class);
         fill = method(button, "i", int.class);
         Class<?> data = Class.forName(KEYS + "bean.KeyData", false, loader);
@@ -71,7 +77,7 @@ final class DrawHooks {
         drawRelease = method(drawer, "f", void.class, Canvas.class, button);
         drawKey = method(drawer, "a", void.class, Canvas.class, button);
         selectedKey = method(keyboard, "getActionButton", button);
-        recordKey = method(keyboard, "o2", void.class, MotionEvent.class);
+
         touchEvent = method(keyboard, "dispatchTouchEvent", boolean.class, MotionEvent.class);
     }
 
@@ -80,69 +86,12 @@ final class DrawHooks {
         module.intercept(drawRelease, this::drawRelease);
         module.intercept(drawKey, this::drawKey);
         module.intercept(touchEvent, this::dispatchTouch);
-        module.intercept(recordKey, this::recordKey);
-        try {
-            new AlphaKeyLabels(module, owner, keyData, keyId).install(loader);
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            module.warn("Using original letter labels", error);
-        }
-        try {
-            Method dispatch = method(View.class, "dispatchTouchEvent", boolean.class, MotionEvent.class);
-            module.intercept(dispatch, chain -> chain.getThisObject() instanceof ViewGroup
-                    ? chain.proceed() : dispatchViewButton(chain));
-            module.intercept(method(ViewGroup.class, "dispatchTouchEvent", boolean.class, MotionEvent.class),
-                    this::dispatchViewButton);
-            module.intercept(method(View.class, "draw", void.class, Canvas.class), this::drawViewButton);
-            module.intercept(method(ViewGroup.class, "dispatchDraw", void.class, Canvas.class), chain -> {
-                KeyboardStyle style = module.style();
-                View view = (View) chain.getThisObject();
-                if (style == null) return chain.proceed();
-                // The keyword RecyclerView skips draw() when overscroll is disabled.
-                if (view.getId() == KeyboardStyle.CLIPBOARD_KEYWORDS) {
-                    return style.drawClipboardKeywords(chain, (ViewGroup) view, (Canvas) chain.getArg(0));
-                }
-                if (!style.isInputRoot(view)) return chain.proceed();
-                return style.pages().draw(chain, view, (Canvas) chain.getArg(0));
+        if (keyLookup != null) {
+            module.installFeature("Key drag tracking", () -> {
+                String name = HostMembers.keyAlias(keyLookup, "recordActionButton", "o2", "m2");
+                module.intercept(method(keyLookup.getDeclaringClass(), name, void.class, MotionEvent.class), this::recordKey);
             });
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            module.warn("View button touch feedback unavailable", error);
-        }
-        try {
-            installCandidateHighlight();
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            module.warn("Using original candidate highlight", error);
-        }
-        try {
-            PageMotion.install(module, loader);
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            module.warn("Using original keyboard page transitions", error);
-        }
-        try {
-            ToolbarPager.install(module, loader);
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            module.warn("Using original toolbar page indicator", error);
-        }
-        try {
-            KeyboardControls.install(module, loader);
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            module.warn("Using original emoji and numeric controls", error);
-        }
-        try {
-            SegmentedTabs.install(module, loader);
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            module.warn("Using original segmented tabs", error);
-        }
-        try {
-            SymbolMenu.install(module, loader);
-            module.intercept(method(View.class, "setVisibility", void.class, int.class), chain -> {
-                KeyboardStyle style = module.style();
-                if (style != null) {
-                    style.layers().popupVisibilityChanging((View) chain.getThisObject(), (int) chain.getArg(0));
-                }
-                return chain.proceed();
-            });
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            module.warn("Using original symbol menu", error);
+            module.installFeature("Letter labels", () -> new AlphaKeyLabels(module, owner, keyData, keyId).install(loader, keyLookup));
         }
         try {
             Class<?> alpha = Class.forName(KEYS + "drawmethod.h", false, loader);
@@ -190,83 +139,6 @@ final class DrawHooks {
         if (!motionFailureReported) {
             motionFailureReported = true;
             module.warn("COUI-Kit key motion failed", error);
-        }
-    }
-
-    private Object dispatchViewButton(XposedInterface.Chain chain) throws Throwable {
-        View view = (View) chain.getThisObject();
-        MotionEvent event = (MotionEvent) chain.getArg(0);
-        KeyboardStyle style = module.style();
-        if (style != null && style.isInputRoot(view)) {
-            boolean editorCheckDragged = false;
-            try {
-                style.motion().update(view, event);
-                editorCheckDragged = style.trackEditorCheck(event);
-            } catch (RuntimeException | LinkageError error) {
-                resetMotion(style, error);
-            }
-            if (editorCheckDragged) {
-                KeyboardControls.cancelNativeTouch(chain, event);
-                return true;
-            }
-            return chain.proceed();
-        }
-        if (style != null && event.getActionMasked() == MotionEvent.ACTION_CANCEL
-                && view.getParent() != null && view.getParent() == style.layers().expandedCandidates().getWordList()) {
-            try {
-                // The native grid can take over a drag without cancelling the IME root's gesture.
-                IconButtonMotion.Press press = style.motion().sample(view);
-                if (press != null && press.getPointerId() >= 0) press.release(null);
-            } catch (RuntimeException | LinkageError error) {
-                resetMotion(style, error);
-            }
-        }
-        Object handled = view.getBackground() instanceof SegmentedTabs tabs
-                ? tabs.dispatch(chain, event) : chain.proceed();
-        if (style != null) {
-            try {
-                style.observeButton(view, event, Boolean.TRUE.equals(handled));
-            } catch (RuntimeException | LinkageError error) {
-                resetMotion(style, error);
-            }
-        }
-        return handled;
-    }
-
-    private Object drawViewButton(XposedInterface.Chain chain) throws Throwable {
-        View view = (View) chain.getThisObject();
-        KeyboardStyle style = module.style();
-        if (style == null) return chain.proceed();
-        if (style.layers().ownsPopup(view)) {
-            return style.layers().drawPopup(chain);
-        }
-        IconButtonMotion.Press motion = style.motion().sample(view);
-        if (motion == null) return chain.proceed();
-        boolean logo = view instanceof ImageView image && image.getDrawable() instanceof ToolbarLogo;
-        Drawable background = view.getBackground();
-        ButtonBackground buttonFace = ButtonBackground.find(background);
-        boolean fab = background instanceof CouiFabButton;
-        if (!logo && buttonFace == null && !fab && !(background instanceof SegmentedTabs)) return chain.proceed();
-        RectF face = background instanceof SegmentedTabs tabs ? new RectF(tabs.touchBounds())
-                : new RectF(0f, 0f, view.getWidth(), view.getHeight());
-        if (buttonFace != null && background instanceof InsetDrawable inset) {
-            Insets padding = inset.getOpticalInsets();
-            face.set(padding.left, padding.top, face.right - padding.right, face.bottom - padding.bottom);
-        }
-        float density = view.getResources().getDisplayMetrics().density;
-        float radius = background instanceof SegmentedTabs tabs ? tabs.getOutlineRadius()
-                : KeySurface.radius(face.width(), face.height(), density);
-        // The padded confirm wrapper can draw the moving face in-place, with no layer handoff.
-        if (!fab && (buttonFace == null || buttonFace.liftMotion)
-                && style.layers().lift(view, view, face, radius, motion, chain)) return null;
-        if (face.isEmpty()) return chain.proceed();
-        Canvas canvas = (Canvas) chain.getArg(0);
-        int saved = canvas.save();
-        try {
-            motion.transform(canvas, face.centerX(), face.centerY());
-            return chain.proceed();
-        } finally {
-            canvas.restoreToCount(saved);
         }
     }
 
@@ -378,7 +250,7 @@ final class DrawHooks {
     }
 
     private RectF keyFace(View view, Object key, Rect rect) throws ReflectiveOperationException {
-        float bottom = (boolean) shifted.invoke(view) ? rect.bottom - (float) shadowHeight.invoke(key) : rect.bottom;
+        float bottom = shifted != null && (boolean) shifted.invoke(view) ? rect.bottom - (float) shadowHeight.invoke(key) : rect.bottom;
         if (EMOJI_KEYBOARD.equals(view.getClass().getName())) {
             String id = (String) keyId.invoke(keyData.invoke(key));
             RectF aligned = KeyboardControls.emojiActionBounds(view, id);
@@ -397,7 +269,7 @@ final class DrawHooks {
         return Math.min(6f * density, height * .14f);
     }
 
-    private void installCandidateHighlight() throws ReflectiveOperationException {
+    static void installCandidateHighlight(WeTypeModule module, ClassLoader loader) throws ReflectiveOperationException {
         Class<?> cell = Class.forName("com.tencent.wetype.plugin.hld.candidate.selfdraw.selfview.e", false, loader);
         Method color = method(cell, "k", int.class);
         Method highlightBounds = method(cell, "z", Rect.class, Rect.class);

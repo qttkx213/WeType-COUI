@@ -1,10 +1,10 @@
 package local.wetype.couiglass;
 
 import android.app.Application;
-import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.inputmethodservice.InputMethodService;
+import android.os.Build;
 import android.text.InputType;
 import android.util.Log;
 import android.view.View;
@@ -13,6 +13,7 @@ import android.view.Window;
 import android.view.inputmethod.EditorInfo;
 
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 
 import io.github.libxposed.api.XposedModule;
 
@@ -24,8 +25,7 @@ public final class WeTypeModule extends XposedModule {
     private static final String SERVICE = HOST + "WxHldService";
     private String processName;
     private boolean entryInstalled;
-    private boolean checkedVersion;
-    private boolean compatible;
+    private boolean hostHooksInstalled;
     private Class<?> keyView;
     private Method darkSkin;
     private InputMethodService service;
@@ -44,11 +44,36 @@ public final class WeTypeModule extends XposedModule {
 
     @Override public void onPackageReady(PackageReadyParam param) {
         if (isIme(param)) installEntry();
+        String process = currentProcess();
+        if (param.isFirstPackage() && PACKAGE.equals(param.getPackageName()) && process != null
+                && (process.equals(PACKAGE) || process.startsWith(PACKAGE + ":"))) {
+            installFeature("WeType RFix filter", () -> {
+                if (blocksHotUpdates()) {
+                    // This runs before Application.attach(), where WeType can already load a patch.
+                    HotUpdateBlocker.install(this, param.getClassLoader());
+                }
+            });
+        }
     }
 
+    private boolean blocksHotUpdates() {
+        if (BuildConfig.EMBEDDED) return true;
+        try {
+            if ((getFrameworkProperties() & PROP_CAP_REMOTE) != 0) {
+                return getRemotePreferences(HotUpdateBlocker.GROUP)
+                        .getBoolean(HotUpdateBlocker.KEY, HotUpdateBlocker.DEFAULT_ENABLED);
+            }
+        } catch (RuntimeException failure) {
+            trace("WeType RFix preference unavailable: " + failure.getClass().getSimpleName());
+        }
+        return HotUpdateBlocker.DEFAULT_ENABLED;
+    }
+
+    private String currentProcess() { return processName != null ? processName : Application.getProcessName(); }
+
     private boolean isIme(PackageLoadedParam param) {
-        return PACKAGE.equals(param.getPackageName())
-                && IME_PROCESS.equals(processName != null ? processName : Application.getProcessName());
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && PACKAGE.equals(param.getPackageName()) && IME_PROCESS.equals(currentProcess());
     }
 
     private synchronized void installEntry() {
@@ -127,64 +152,66 @@ public final class WeTypeModule extends XposedModule {
     private void prepare(InputMethodService ime) {
         if (service == ime || !SERVICE.equals(ime.getClass().getName())) return;
         try {
-            if (!checkedVersion) {
-                checkedVersion = true;
-                PackageInfo info = ime.getPackageManager().getPackageInfo(PACKAGE, 0);
-                long version = info.getLongVersionCode();
-                if (version != 59201L) {
-                    trace("Unsupported WeType version: " + version);
-                    return;
-                }
-                ClassLoader loader = ime.getClass().getClassLoader();
-                keyView = optionalClass(HOST + "view.v", loader);
-                Class<?> skinManager = optionalClass(HOST + "skin.e", loader);
-                if (skinManager != null) {
-                    try {
-                        darkSkin = DrawHooks.method(skinManager, "l", boolean.class);
-                    } catch (ReflectiveOperationException ignored) {
-                        // Resource UI mode remains available if the skin accessor changes.
-                    }
-                }
-                try {
-                    new DrawHooks(this, loader).install();
-                } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
-                    warn("Self-drawn key bridge did not match", failure);
-                }
-                try {
-                    ExpandedCandidates.install(this, loader);
-                } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
-                    warn("Expanded candidate controls unavailable", failure);
-                }
-                try {
-                    CandidateGridBackdrop.install(this, loader);
-                } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
-                    warn("Expanded candidate backdrop unavailable", failure);
-                }
-                try {
-                    // Apply the overlay after the navigation bar has adjusted the content inset.
-                    Class<?> bars = Class.forName("android.inputmethodservice.NavigationBarController");
-                    Method updateInsets = bars.getDeclaredMethod("updateInsets", InputMethodService.Insets.class);
-                    intercept(updateInsets, chain -> {
-                        Object result = chain.proceed();
-                        if (style != null && overlayEditorBackdrop) {
-                            keepEditorBackdrop((InputMethodService.Insets) chain.getArg(0));
-                        }
-                        return result;
-                    });
-                } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
-                    warn("Editor backdrop compatibility unavailable", failure);
-                }
-                compatible = true;
-                trace("WeType " + version + ", API=" + getApiVersion());
-            }
-            if (compatible) {
-                if (style != null) style.unbind();
-                style = new KeyboardStyle(this, ime, keyView, darkSkin);
-                service = ime;
-            }
-        } catch (Exception | LinkageError failure) {
-            compatible = false;
+            if (!hostHooksInstalled) installHostHooks(ime);
+            if (style != null) style.unbind();
+            style = new KeyboardStyle(this, ime, keyView, darkSkin);
+            service = ime;
+        } catch (RuntimeException | LinkageError failure) {
             warn("Keyboard material setup failed", failure);
+        }
+    }
+
+    private void installHostHooks(InputMethodService ime) {
+        hostHooksInstalled = true;
+        ClassLoader loader = ime.getClass().getClassLoader();
+        installFeature("Host resource names", () -> {
+            int recognized = HostResources.install(loader, ime.getResources());
+            long version = ime.getPackageManager().getPackageInfo(PACKAGE, 0).getLongVersionCode();
+            trace("WeType " + version + ", API=" + getApiVersion() + "; resolved resources=" + recognized);
+        });
+        Class<?> candidateKeyView = optionalClass(HOST + "view.v", loader);
+        if (candidateKeyView != null && View.class.isAssignableFrom(candidateKeyView)) keyView = candidateKeyView;
+        Class<?> skinManager = optionalClass(HOST + "skin.e", loader);
+        if (skinManager != null) {
+            installFeature("Host skin mode", () -> {
+                Method read = DrawHooks.method(skinManager, "l", boolean.class);
+                if (Modifier.isStatic(read.getModifiers())) darkSkin = read;
+            });
+        }
+        // Every feature validates its own bridge. A moved Canvas method must not disable the window or View hooks.
+        installFeature("View button effects", new ViewHooks(this)::install);
+        installFeature("Self-drawn keys", () -> new DrawHooks(this, loader).install());
+        installFeature("Candidate highlight", () -> DrawHooks.installCandidateHighlight(this, loader));
+        installFeature("Clipboard preview container", () -> ClipboardPreviewControls.install(loader));
+        installFeature("Keyboard page transitions", () -> PageMotion.install(this, loader));
+        installFeature("Toolbar pages", () -> ToolbarPager.install(this, loader));
+        installFeature("Emoji and numeric controls", () -> KeyboardControls.install(this, loader));
+        installFeature("Segmented tabs", () -> SegmentedTabs.install(this, loader));
+        installFeature("Symbol menu", () -> SymbolMenu.install(this, loader));
+        installFeature("Expanded candidate controls", () -> ExpandedCandidates.install(this, loader));
+        installFeature("Expanded candidate backdrop", () -> CandidateGridBackdrop.install(this, loader));
+        installFeature("Editor backdrop compatibility", () -> {
+            // Apply the overlay after the navigation bar has adjusted the content inset.
+            Class<?> bars = Class.forName("android.inputmethodservice.NavigationBarController");
+            Method updateInsets = bars.getDeclaredMethod("updateInsets", InputMethodService.Insets.class);
+            intercept(updateInsets, chain -> {
+                Object result = chain.proceed();
+                if (style != null && overlayEditorBackdrop) {
+                    keepEditorBackdrop((InputMethodService.Insets) chain.getArg(0));
+                }
+                return result;
+            });
+        });
+    }
+
+    @FunctionalInterface
+    interface Feature { void install() throws ReflectiveOperationException, PackageManager.NameNotFoundException; }
+
+    void installFeature(String label, Feature feature) {
+        try {
+            feature.install();
+        } catch (ReflectiveOperationException | PackageManager.NameNotFoundException | RuntimeException | LinkageError failure) {
+            warn(label + " unavailable; keeping native behavior", failure);
         }
     }
 

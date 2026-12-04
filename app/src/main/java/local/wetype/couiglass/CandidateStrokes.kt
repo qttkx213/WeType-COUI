@@ -14,11 +14,11 @@ import kotlin.math.abs
 
 /** The stock filter owns visibility, selection, glyphs and click handling. */
 internal class CandidateStrokes(private val style: KeyboardStyle, val view: ViewGroup) {
-    val toggle: TextView? = view.findViewById(0x7f0905f7)
+    val toggle: TextView? = view.findHostViewById(0x7f0905f7)
     private val toggleTouch = toggle?.let { CandidateKeyTouch(style, it) }
-    val options: ViewGroup? = view.findViewById(0x7f090325)
-    private val buttons = (0x7f0905f2..0x7f0905f6).mapNotNull { id -> options?.findViewById<TextView>(id) }
-    val stockBackgrounds = buttons + (0x7f09053e..0x7f090544).mapNotNull { id -> view.findViewById<View>(id) }
+    val options: ViewGroup? = view.findHostViewById(0x7f090325)
+    private val buttons = (0x7f0905f2..0x7f0905f6).mapNotNull { id -> options?.findHostViewById<TextView>(id) }
+    val stockBackgrounds = buttons + (0x7f09053e..0x7f090544).mapNotNull { id -> view.findHostViewById<View>(id) }
     private val inset = view.dp(2).toFloat()
     private val slop = ViewConfiguration.get(view.context).scaledTouchSlop
     private val strokeBounds = RectF()
@@ -53,7 +53,9 @@ internal class CandidateStrokes(private val style: KeyboardStyle, val view: View
 
     fun sync(root: View) {
         toggle?.let { header ->
-            val title = header.resources.getText(0x7f110021)
+            val titleId = HostResources.resourceId(0x7f110021)
+            if (titleId == 0) return@let
+            val title = header.resources.getText(titleId)
             if (!TextUtils.equals(header.text, title)) {
                 nativeTitle = header.text
                 header.text = title

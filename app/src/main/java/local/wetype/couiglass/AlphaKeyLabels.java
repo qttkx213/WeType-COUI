@@ -32,12 +32,13 @@ final class AlphaKeyLabels {
         this.keyId = keyId;
     }
 
-    void install(ClassLoader loader) throws ReflectiveOperationException {
+    void install(ClassLoader loader, Method keyLookup) throws ReflectiveOperationException {
         Class<?> keyboard = owner.getReturnType();
         Class<?> button = keyData.getDeclaringClass();
         Method upperMode = DrawHooks.method(keyboard, "getUpperMode", int.class);
         Method setUpperMode = DrawHooks.method(keyboard, "n0", void.class, int.class);
-        Method shift = DrawHooks.method(Class.forName(KEYS + "b", false, loader), "X2", void.class, boolean.class);
+        String shiftName = HostMembers.keyAlias(keyLookup, "onShiftClick", "X2", "V2");
+        Method shift = DrawHooks.method(Class.forName(KEYS + "b", false, loader), shiftName, void.class, boolean.class);
         Method autoShift = DrawHooks.method(Class.forName(HOST + "utils.Q$a", false, loader),
                 "invokeSuspend", Object.class, Object.class);
         Method mainText = DrawHooks.method(button, "R", String.class);

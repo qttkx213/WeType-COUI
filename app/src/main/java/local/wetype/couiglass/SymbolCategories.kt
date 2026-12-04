@@ -344,7 +344,7 @@ internal class SymbolCategories(
             val rowRight = minOf(row.x + row.width, origin + items.width)
             for (subtype in 0 until items.childCount) {
                 val cell = items.getChildAt(subtype)
-                val icon = cell.findViewById<View>(SYMBOL_ICON) ?: continue
+                val icon = cell.findHostViewById<View>(SYMBOL_ICON) ?: continue
                 if (cell.visibility != View.VISIBLE || icon.visibility != View.VISIBLE ||
                     cell.width <= 0 || icon.width <= 0 || icon.height <= 0) continue
                 val x = origin + cell.x
@@ -371,7 +371,7 @@ internal class SymbolCategories(
         private const val SYMBOL_ICON = 0x7f090554
         private const val VISIBLE_CELLS = 6.5f
 
-        fun matches(group: ViewGroup): Boolean = group.id == SYMBOL_LIST && group.javaClass.name == SYMBOL_LIST_CLASS &&
+        fun matches(group: ViewGroup): Boolean = group.hostId == SYMBOL_LIST && group.javaClass.name == SYMBOL_LIST_CLASS &&
             (group.parent as? View)?.javaClass?.name == SYMBOL_KEYBOARD
 
         fun install(module: WeTypeModule, loader: ClassLoader, recycler: Class<*>): (ViewGroup) -> Unit {
@@ -407,7 +407,7 @@ internal class SymbolCategories(
                 val result = chain.proceed(args)
                 val items = row.getChildAt(0) as? ViewGroup ?: return@intercept result
                 for (index in 0 until items.childCount) {
-                    val icon = items.getChildAt(index).findViewById<View>(SYMBOL_ICON) ?: continue
+                    val icon = items.getChildAt(index).findHostViewById<View>(SYMBOL_ICON) ?: continue
                     val params = icon.layoutParams as? FrameLayout.LayoutParams ?: continue
                     if (params.gravity != Gravity.CENTER) {
                         params.gravity = Gravity.CENTER

@@ -14,7 +14,7 @@ import android.widget.OverScroller
 import io.github.libxposed.api.XposedInterface
 import kotlin.math.roundToInt
 
-/** Adapts the 59201 editor while keeping its native card views and click listeners. */
+/** Adapts the WeType editor while keeping its native card views and click listeners. */
 internal object ToolbarEditor {
     private const val HOST = "com.tencent.wetype.plugin.hld.view."
     private const val OWNER = HOST + "settingkeyboard.S10SettingCustomToolbarView"
@@ -31,12 +31,12 @@ internal object ToolbarEditor {
     fun isCard(view: View): Boolean {
         if (view.javaClass.name != CARD) return false
         val row = view.parent as? View ?: return false
-        return (row.id == FIRST_ROW || row.id == SECOND_ROW) && (row.parent?.parent as? View)?.id == PAGER
+        return (row.hostId == FIRST_ROW || row.hostId == SECOND_ROW) && (row.parent?.parent as? View)?.hostId == PAGER
     }
 
-    private fun isBadge(view: View): Boolean = when (view.id) {
+    private fun isBadge(view: View): Boolean = when (view.hostId) {
         ICON_CAPSULE -> (view.parent as? View)?.let(::isCard) == true
-        ICON -> (view.parent as? View)?.let { it.id == ICON_CAPSULE && isBadge(it) } == true
+        ICON -> (view.parent as? View)?.let { it.hostId == ICON_CAPSULE && isBadge(it) } == true
         else -> false
     }
 
@@ -54,9 +54,9 @@ internal object ToolbarEditor {
     private class BareBadge : ColorDrawable(Color.TRANSPARENT)
 
     fun needsCardRepair(style: KeyboardStyle, panel: View): Boolean {
-        val grid = panel.findViewById<View>(PAGER) ?: return false
-        return style.visible(grid) && (rowNeedsRepair(grid.findViewById(FIRST_ROW)) ||
-            rowNeedsRepair(grid.findViewById(SECOND_ROW)))
+        val grid = panel.findHostViewById<View>(PAGER) ?: return false
+        return style.visible(grid) && (rowNeedsRepair(grid.findHostViewById(FIRST_ROW)) ||
+            rowNeedsRepair(grid.findHostViewById(SECOND_ROW)))
     }
 
     private fun rowNeedsRepair(row: ViewGroup?): Boolean {
@@ -66,7 +66,7 @@ internal object ToolbarEditor {
             if (!isCard(card) || card.visibility != View.VISIBLE || card.alpha == 0f) continue
             val original = card.background
             if (ButtonBackground.find(original) == null && !KeyboardBackdrop.isBlurDrawable(original)) return true
-            if (hasStockBadge(card.findViewById(ICON)) || hasStockBadge(card.findViewById(ICON_CAPSULE))) return true
+            if (hasStockBadge(card.findHostViewById(ICON)) || hasStockBadge(card.findHostViewById(ICON_CAPSULE))) return true
         }
         return false
     }
@@ -126,11 +126,11 @@ internal object ToolbarEditor {
             val result = chain.proceed()
             val editor = chain.thisObject as View
             val panel = panelOf(editor) ?: return@intercept result
-            val pager = editor.findViewById<View>(PAGER) as? HorizontalScrollView ?: return@intercept result
+            val pager = editor.findHostViewById<View>(PAGER) as? HorizontalScrollView ?: return@intercept result
             if (!type.isInstance(pager)) return@intercept result
             configureColumn(editor)
             val old = ToolbarPager.indicatorFor(pager)
-            val dots = editor.findViewById<ViewGroup>(DOT_ROW)
+            val dots = editor.findHostViewById<ViewGroup>(DOT_ROW)
             if (old != null) {
                 old.yieldToNative()
                 (old.pages as? ScrollPages)?.align()
@@ -168,7 +168,7 @@ internal object ToolbarEditor {
         }
         module.intercept(intercept) { chain ->
             val pager = chain.thisObject as HorizontalScrollView
-            if (pager.id != PAGER || !type.isInstance(pager)) return@intercept chain.proceed()
+            if (pager.hostId != PAGER || !type.isInstance(pager)) return@intercept chain.proceed()
             val action = (chain.getArg(0) as MotionEvent).actionMasked
             if (action == MotionEvent.ACTION_DOWN) ToolbarPager.indicatorFor(pager)?.yieldToNative()
             val result = chain.proceed()
@@ -195,10 +195,10 @@ internal object ToolbarEditor {
         }
     }
 
-    private fun panelOf(editor: View?): View? = (editor?.parent as? View)?.takeIf { it.id == ToolbarPager.PANEL }
+    private fun panelOf(editor: View?): View? = (editor?.parent as? View)?.takeIf { it.hostId == ToolbarPager.PANEL }
 
     private fun configureColumn(editor: View) {
-        val column = editor.findViewById<ViewGroup>(COLUMN) ?: return
+        val column = editor.findHostViewById<ViewGroup>(COLUMN) ?: return
         val params = column.layoutParams as? ViewGroup.MarginLayoutParams ?: return
         // The function pager uses the entire keyboard width, with its top inset already set
         // by the host. The editor added side margins and a second top inset on top of that.
@@ -213,7 +213,7 @@ internal object ToolbarEditor {
     }
 
     private fun editorPages(pager: HorizontalScrollView): ScrollPages? =
-        if (pager.id == PAGER) ToolbarPager.indicatorFor(pager)?.pages as? ScrollPages else null
+        if (pager.hostId == PAGER) ToolbarPager.indicatorFor(pager)?.pages as? ScrollPages else null
 
     private fun reflow(pages: ScrollPages, widthSpec: Int, heightSpec: Int): ToolbarEditorGrid? {
         if (View.MeasureSpec.getMode(widthSpec) != View.MeasureSpec.EXACTLY) return null
@@ -221,7 +221,7 @@ internal object ToolbarEditor {
         val track = pager.getChildAt(0) as? LinearLayout ?: return null
         val first = track.getChildAt(0) as? LinearLayout ?: return null
         val second = track.getChildAt(1) as? LinearLayout ?: return null
-        if (track.id != TRACK || first.id != FIRST_ROW || second.id != SECOND_ROW) return null
+        if (track.hostId != TRACK || first.hostId != FIRST_ROW || second.hostId != SECOND_ROW) return null
         val cards = pages.readCards().filter { it.parent === first || it.parent === second }
         val stride = View.MeasureSpec.getSize(widthSpec) - pager.paddingLeft - pager.paddingRight
         val inset = track.paddingLeft + track.paddingRight

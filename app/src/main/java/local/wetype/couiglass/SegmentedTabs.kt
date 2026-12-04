@@ -166,7 +166,7 @@ internal class SegmentedTabs(private val style: KeyboardStyle, tabs: ViewGroup) 
                         candidate.parent?.requestDisallowInterceptTouchEvent(false)
                     }
                 }
-                val tabs = if (start) candidate.findViewById<ViewGroup>(KeyboardStyle.CANDIDATE_TABS)
+                val tabs = if (start) candidate.findHostViewById<ViewGroup>(KeyboardStyle.CANDIDATE_TABS)
                     else activeTabs[candidate]?.get()
                 val background = tabs?.background as? SegmentedTabs
                 val style = module.style()

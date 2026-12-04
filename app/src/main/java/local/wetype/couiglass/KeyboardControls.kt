@@ -77,7 +77,7 @@ internal object KeyboardControls {
             val group = chain.thisObject as ViewGroup
             if (group.background !is EmojiCategories) return@intercept result
             val item = chain.getArg(0) as View
-            val row = item.findViewById<View>(EMOJI_ITEM)
+            val row = item.findHostViewById<View>(EMOJI_ITEM)
             if (row != null && row.background != null && row.background !is StockRowBackground) {
                 KeyboardStyle.setBackground(row, StockRowBackground(row, row.background))
             }
@@ -162,14 +162,15 @@ internal object KeyboardControls {
 
     private fun installHandwritingColumn(module: WeTypeModule, loader: ClassLoader, controls: HostControls) {
         val handwriting = Class.forName(TrayLayout.HANDWRITING.keyboardClass, false, loader)
-        val refreshProtection = DrawHooks.method(handwriting, "Z2", Void.TYPE)
+        val protectionName = HostMembers.keyAlias(controls.findKey, "updateTouchProtection", "Z2", "X2")
+        val refreshProtection = DrawHooks.method(handwriting, protectionName, Void.TYPE)
         val layout = DrawHooks.method(controls.keyboard, "onLayout", Void.TYPE, Boolean::class.javaPrimitiveType,
             Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
             Int::class.javaPrimitiveType)
         module.intercept(layout) { chain ->
             val keyboard = chain.thisObject as View
             if (!handwriting.isInstance(keyboard) || module.style() == null) return@intercept chain.proceed()
-            val strip = keyboard.findViewById<View>(TrayLayout.HANDWRITING.stripId) ?: return@intercept chain.proceed()
+            val strip = keyboard.findHostViewById<View>(TrayLayout.HANDWRITING.stripId) ?: return@intercept chain.proceed()
             val footer = controls.findKey.invoke(keyboard, "enter", false) ?: return@intercept chain.proceed()
             val rail = controls.findKey.invoke(keyboard, TrayLayout.HANDWRITING.stripKey, false)
                 ?: return@intercept chain.proceed()
@@ -212,7 +213,7 @@ internal object KeyboardControls {
     fun syncNumericTray(style: KeyboardStyle, root: View?) {
         val native = nativeNumeric ?: return
         val strip = root?.let(::visibleNumericStrip)?.takeIf(style::draws)
-        val stock = strip?.findViewById<View>(SYMBOL_LIST) as? ViewGroup
+        val stock = strip?.findHostViewById<View>(SYMBOL_LIST) as? ViewGroup
         val frame = stock?.parent as? FrameLayout
         val current = numericTray
         if (current != null && (current.strip !== strip || current.stock !== stock ||
@@ -222,7 +223,7 @@ internal object KeyboardControls {
         if (strip == null || stock == null || frame == null) return
         updateNumericTray(stock) {
             val tray = numericTray ?: NumericTray(style, strip, stock, native,
-                TrayLayout.entries.first { it.stripId == strip.id }).also { numericTray = it }
+                TrayLayout.entries.first { it.stripId == strip.hostId }).also { numericTray = it }
             if (!tray.sync()) {
                 releaseNumericTray()
                 return
@@ -256,7 +257,7 @@ internal object KeyboardControls {
         val layout = TrayLayout.entries.firstOrNull { it.keyboardClass == view.javaClass.name }
         if (layout != null) {
             if (layout == TrayLayout.HANDWRITING && !handwritingTrayEnabled) return null
-            return view.findViewById<ViewGroup>(layout.stripId)?.takeIf {
+            return view.findHostViewById<ViewGroup>(layout.stripId)?.takeIf {
                 it.parent === view && it.visibility == View.VISIBLE && it.alpha != 0f
             }
         }
@@ -298,7 +299,7 @@ internal object KeyboardControls {
         val controls = host ?: return null
         val rebind = rebindSymbolCells
         return when {
-            view is ViewGroup && view.id == EMOJI_BAR && view.parentView()?.javaClass?.name == EMOJI_KEYBOARD ->
+            view is ViewGroup && view.hostId == EMOJI_BAR && view.parentView()?.javaClass?.name == EMOJI_KEYBOARD ->
                 original as? EmojiCategories ?: EmojiCategories(style, view, original, controls)
             view is ViewGroup && rebind != null && SymbolCategories.matches(view) ->
                 original as? SymbolCategories ?: SymbolCategories(style, view, original, controls.childPosition, rebind)
@@ -311,7 +312,7 @@ internal object KeyboardControls {
     @JvmStatic
     fun emojiActionBounds(keyboard: View, id: String?): RectF? {
         if ((id != "return" && id != "delete") || keyboard.javaClass.name != EMOJI_KEYBOARD) return null
-        val categories = keyboard.findViewById<View>(EMOJI_BAR)?.background as? EmojiCategories ?: return null
+        val categories = keyboard.findHostViewById<View>(EMOJI_BAR)?.background as? EmojiCategories ?: return null
         return try {
             categories.actionFace(keyboard, id == "return")
         } catch (_: ReflectiveOperationException) {
@@ -332,7 +333,7 @@ internal object KeyboardControls {
 
     private fun View.parentView(): View? = parent as? View
 
-    private fun rowControl(view: View): EmojiCategories? = if (view.id == EMOJI_ITEM)
+    private fun rowControl(view: View): EmojiCategories? = if (view.hostId == EMOJI_ITEM)
         view.parentView()?.parentView()?.background as? EmojiCategories else null
 
     private class HostControls(private val loader: ClassLoader) {
@@ -349,7 +350,7 @@ internal object KeyboardControls {
         val childUnder = DrawHooks.method(recycler, "findChildViewUnder", View::class.java,
             Float::class.javaPrimitiveType, Float::class.javaPrimitiveType)
         val selectedPosition = DrawHooks.method(emojiBar, "getCurrentSelectItemPos", Int::class.javaPrimitiveType)
-        val findKey = DrawHooks.method(keyboard, "w1", key, String::class.java, Boolean::class.javaPrimitiveType)
+        val findKey = HostMembers.keyLookup(keyboard)
         val keyBounds = DrawHooks.method(key, "t", Rect::class.java)
         val hitBounds = DrawHooks.method(key, "F", Rect::class.java)
         val keyData = DrawHooks.method(key, "O", data)
@@ -358,7 +359,7 @@ internal object KeyboardControls {
 
         val drawerOwner = DrawHooks.method(drawer, "c", keyboard)
         val drawIcon = DrawHooks.method(imageDrawer, "b", Void.TYPE, Canvas::class.java, key)
-        private val shifted = DrawHooks.method(keyboard, "Y1", Boolean::class.javaPrimitiveType)
+        private val shifted = HostMembers.t9Geometry(keyboard, findKey)
         private val shadow = DrawHooks.method(key, "Z", Float::class.javaPrimitiveType)
 
         fun faceBottom(owner: View, button: Any, bounds: Rect): Float =
@@ -551,7 +552,7 @@ internal object KeyboardControls {
         private fun slots(group: ViewGroup): List<Slot> = buildList {
             for (index in 0 until group.childCount) {
                 val item = group.getChildAt(index)
-                val button = item.findViewById<View>(EMOJI_ITEM) ?: continue
+                val button = item.findHostViewById<View>(EMOJI_ITEM) ?: continue
                 if (item.visibility != View.VISIBLE || button.visibility != View.VISIBLE ||
                     item.width <= 0 || button.width <= 0 || button.height <= 0) continue
                 val indexInAdapter = controls.childPosition.invoke(group, item) as Int
@@ -901,7 +902,7 @@ internal object KeyboardControls {
             val start = page * perPage
             val rows = (start until minOf(start + perPage, data.size)).map { position ->
                 native.createRow(stock, adapter, position, data[position]).apply {
-                    val label = findViewById<TextView>(SYMBOL_LABEL)
+                    val label = findHostViewById<TextView>(SYMBOL_LABEL)
                     if (label != null && isClickable && isEnabled) {
                         if (contentDescription == null) {
                             contentDescription = if (label.text.isBlank()) {

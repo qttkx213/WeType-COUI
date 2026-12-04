@@ -19,7 +19,7 @@ internal object KeyboardChooser {
 
     @JvmStatic
     fun isCard(view: View): Boolean =
-        view.id == CARD && view.javaClass.name == HOST + "view.settingkeyboard.S10SettingItemView"
+        view.hostId == CARD && view.javaClass.name == HOST + "view.settingkeyboard.S10SettingItemView"
 
     @JvmStatic
     fun ownsTouch(style: KeyboardStyle, view: View): Boolean =
@@ -33,17 +33,16 @@ internal object KeyboardChooser {
         val cardSize = DrawHooks.method(dimensions, "v1", Int::class.javaPrimitiveType)
         val ordinaryGap = DrawHooks.method(dimensions, "z1", Int::class.javaPrimitiveType)
         val gapAlongsidePlus = DrawHooks.method(dimensions, "t1", Int::class.javaPrimitiveType)
-        val settings = Class.forName(HOST + "utils.i1", false, loader)
+        val settings = HostMembers.settings(loader)
         val settingsValues = settings.getField("a")
         val plusEnabled = DrawHooks.method(settings, "j2", Boolean::class.javaPrimitiveType)
         val plusUpgraded = DrawHooks.method(settings, "Z2", Boolean::class.javaPrimitiveType)
-        val scaleGap = DrawHooks.method(Class.forName(HOST + "utils.q1", false, loader),
-            "m0", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+        val scaleGap = HostMembers.dimensionScale(loader)
         val measure = DrawHooks.method(LinearLayout::class.java, "onMeasure", Void.TYPE,
             Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
         module.intercept(measure) { chain ->
             val grid = chain.thisObject as LinearLayout
-            if (grid.id == GRID && module.style() != null) {
+            if (grid.hostId == GRID && module.style() != null) {
                 val owner = grid.parent?.parent
                 if (chooser.isInstance(owner)) {
                     // The pager and chooser share the host's first-page scale, including compact keyboards.

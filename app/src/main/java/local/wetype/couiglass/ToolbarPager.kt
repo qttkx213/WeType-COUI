@@ -61,9 +61,9 @@ internal object ToolbarPager {
     @JvmStatic
     fun isPagerCard(view: View): Boolean {
         val row = view.parent as? View ?: return false
-        return when (row.id) {
+        return when (row.hostId) {
             FIRST_PAGE_ROW, SECOND_PAGE_ROW, PLUS_PAGE_COLUMN ->
-                (view.id in FIRST_TOOL..LAST_TOOL || view.id == TEXT_TO_IMAGE) && isUnder(row, PAGER)
+                (view.hostId in FIRST_TOOL..LAST_TOOL || view.hostId == TEXT_TO_IMAGE) && isUnder(row, PAGER)
             else -> false
         }
     }
@@ -74,23 +74,23 @@ internal object ToolbarPager {
     private fun isUnder(view: View, ancestorId: Int): Boolean {
         var current: View? = view
         while (current != null) {
-            if (current.id == ancestorId) return true
+            if (current.hostId == ancestorId) return true
             current = current.parent as? View
         }
         return false
     }
 
-    internal fun functionIndicatorAnchor(panel: View): View? = panel.findViewById(DOT_ROW)
+    internal fun functionIndicatorAnchor(panel: View): View? = panel.findHostViewById(DOT_ROW)
 
     internal data class FunctionGrid(val size: Int, val columnGap: Int, val rowGap: Int)
 
     /** Read the actual four-column layout without touching the logo pager or its adapter. */
     internal fun functionGrid(panel: View): FunctionGrid? {
-        val pager = panel.findViewById<ViewGroup>(PAGER) ?: return null
+        val pager = panel.findHostViewById<ViewGroup>(PAGER) ?: return null
         for (index in 0 until pager.childCount) {
             val page = pager.getChildAt(index)
-            val top = page.findViewById<ViewGroup>(FIRST_PAGE_ROW) ?: continue
-            val bottom = page.findViewById<ViewGroup>(SECOND_PAGE_ROW) ?: continue
+            val top = page.findHostViewById<ViewGroup>(FIRST_PAGE_ROW) ?: continue
+            val bottom = page.findHostViewById<ViewGroup>(SECOND_PAGE_ROW) ?: continue
             if (top.childCount != 4 || bottom.childCount == 0) continue
             val first = top.getChildAt(0)
             val next = top.getChildAt(1)
@@ -106,15 +106,15 @@ internal object ToolbarPager {
     // The host can reapply its skin to existing cards without rebinding a page.
     @JvmStatic
     fun needsCardRepair(style: KeyboardStyle, root: View): Boolean {
-        val panel = root.findViewById<View>(PANEL) ?: return false
+        val panel = root.findHostViewById<View>(PANEL) ?: return false
         if (!style.visible(panel)) return false
-        val pager = panel.findViewById<ViewGroup>(PAGER)
+        val pager = panel.findHostViewById<ViewGroup>(PAGER)
         if (pager != null && style.visible(pager)) {
             for (index in 0 until pager.childCount) {
                 val page = pager.getChildAt(index)
-                if (rowNeedsRepair(style, page.findViewById(FIRST_PAGE_ROW)) ||
-                    rowNeedsRepair(style, page.findViewById(SECOND_PAGE_ROW)) ||
-                    rowNeedsRepair(style, page.findViewById(PLUS_PAGE_COLUMN))) return true
+                if (rowNeedsRepair(style, page.findHostViewById(FIRST_PAGE_ROW)) ||
+                    rowNeedsRepair(style, page.findHostViewById(SECOND_PAGE_ROW)) ||
+                    rowNeedsRepair(style, page.findHostViewById(PLUS_PAGE_COLUMN))) return true
             }
         }
         return ToolbarEditor.needsCardRepair(style, panel)
@@ -145,7 +145,7 @@ internal object ToolbarPager {
         val itemView = holder.getField("itemView")
         module.intercept(native.scrollStateChanged) { chain ->
             val view = chain.thisObject
-            if (view is ViewGroup && view.id == PAGER && native.type.isInstance(view)) {
+            if (view is ViewGroup && view.hostId == PAGER && native.type.isInstance(view)) {
                 val state = chain.getArg(0) as Int
                 // RecyclerView enters DRAGGING during interception, before offsetting any child.
                 if (state != SCROLL_STATE_IDLE) module.style()?.motion()?.cancelUnder(view)
@@ -189,9 +189,9 @@ internal object ToolbarPager {
     }
 
     private fun mount(module: WeTypeModule, keyboard: View, native: NativePages) {
-        val panel = keyboard.findViewById<ViewGroup>(PANEL) ?: return
-        val pager = panel.findViewById<ViewGroup>(PAGER) ?: return
-        val dots = panel.findViewById<ViewGroup>(DOT_ROW) ?: return
+        val panel = keyboard.findHostViewById<ViewGroup>(PANEL) ?: return
+        val pager = panel.findHostViewById<ViewGroup>(PAGER) ?: return
+        val dots = panel.findHostViewById<ViewGroup>(DOT_ROW) ?: return
         if (pager.parent?.parent !== panel || !native.type.isInstance(pager)) return
         mountIndicator(module, RecyclerPages(keyboard, pager, native), dots)
     }

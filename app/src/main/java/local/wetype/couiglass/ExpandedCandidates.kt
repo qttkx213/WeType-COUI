@@ -32,22 +32,22 @@ internal class ExpandedCandidates(private val style: KeyboardStyle) {
 
     fun sync(root: View?) {
         val native = host ?: return
-        val area = root?.findViewById<ViewGroup>(CONTAINER)
+        val area = root?.findHostViewById<ViewGroup>(CONTAINER)
         val next = (area?.parent as? View)?.takeIf { it.javaClass.name == S6_CLASS && style.visible(it) }
         if (next !== panel) {
             clear()
             panel = next
         }
         val s6 = next ?: return
-        val grid = area.findViewById<ViewGroup>(WORD_GRID) ?: return
-        val list = grid.findViewById<ViewGroup>(LIST)?.takeIf(native.recycler::isInstance) ?: return
+        val grid = area.findHostViewById<ViewGroup>(WORD_GRID) ?: return
+        val list = grid.findHostViewById<ViewGroup>(LIST)?.takeIf(native.recycler::isInstance) ?: return
         bindWords(list)
-        deleteKey = grid.findViewById<View>(DELETE)?.takeIf(style::visible)
+        deleteKey = grid.findHostViewById<View>(DELETE)?.takeIf(style::visible)
         clearBackground(s6)
         clearBackground(area)
         clearBackground(grid)
         clearBackground(list)
-        clearBackground(area.findViewById(VERTICAL_DIVIDER))
+        clearBackground(area.findHostViewById(VERTICAL_DIVIDER))
         // The grid starts with a skin divider ImageView beneath the RecyclerView.
         (grid.getChildAt(0) as? ImageView)?.let(::clearBackground)
         disableStretch(list, native)
@@ -57,8 +57,8 @@ internal class ExpandedCandidates(private val style: KeyboardStyle) {
         val gap = list.dp(2)
         for (index in 0 until list.childCount) {
             val cell = list.getChildAt(index)
-            if (cell.id != WORD_ITEM) continue
-            val label = cell.findViewById<TextView>(WORD_LABEL)
+            if (cell.hostId != WORD_ITEM) continue
+            val label = cell.findHostViewById<TextView>(WORD_LABEL)
             // Fake entries hide the label without clearing a recycled TextView's previous text.
             if (label != null && label.visibility == View.VISIBLE && !label.text.isNullOrBlank()) {
                 emptyWords.remove(cell)?.restore(cell)
@@ -109,8 +109,8 @@ internal class ExpandedCandidates(private val style: KeyboardStyle) {
     }
 
     private fun syncSyllables(area: ViewGroup, native: CandidateLists) {
-        val container = area.findViewById<ViewGroup>(PINYIN)?.takeIf(style::visible)
-        val list = container?.findViewById<ViewGroup>(LIST)?.takeIf(native.recycler::isInstance)
+        val container = area.findHostViewById<ViewGroup>(PINYIN)?.takeIf(style::visible)
+        val list = container?.findHostViewById<ViewGroup>(LIST)?.takeIf(native.recycler::isInstance)
         val frame = list?.parent as? RelativeLayout
         if (list !== syllables?.list) {
             syllables?.let {
@@ -126,13 +126,13 @@ internal class ExpandedCandidates(private val style: KeyboardStyle) {
         surface(rail.list) { rail.face }
         for (index in 0 until rail.list.childCount) {
             val row = rail.list.getChildAt(index)
-            if (row.id == PINYIN_ITEM) clearBackground(row)
+            if (row.hostId == PINYIN_ITEM) clearBackground(row)
         }
         rail.sync()
     }
 
     private fun syncStrokes(area: ViewGroup, root: View) {
-        val filter = area.findViewById<ViewGroup>(STROKE_FILTER)?.takeIf(style::visible)
+        val filter = area.findHostViewById<ViewGroup>(STROKE_FILTER)?.takeIf(style::visible)
         if (filter !== strokes?.view) {
             strokes?.let {
                 it.close()
@@ -249,9 +249,7 @@ internal class ExpandedCandidates(private val style: KeyboardStyle) {
             val state = Class.forName("${lists.recycler.name}\$z", false, loader)
             val wordDivider = Class.forName("com.tencent.wetype.plugin.hld.view.f", false, loader)
             val syllableDivider = Class.forName("z7.b", false, loader)
-            val strokeState = Class.forName("com.tencent.wetype.plugin.hld.alternative.strokefilter.c", false, loader)
-            val updateStroke = DrawHooks.method(Class.forName(S6_CLASS, false, loader), "A", Void.TYPE,
-                strokeState, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
+
             // The word divider draws over the cells and the syllable divider draws under them.
             // Keep both decorations' native measurement and skip only their painting.
             val wordPaint = DrawHooks.method(wordDivider, "l", Void.TYPE, Canvas::class.java, lists.recycler, state)
@@ -273,10 +271,15 @@ internal class ExpandedCandidates(private val style: KeyboardStyle) {
                         else chain.proceed()
                     }
             }
-            module.intercept(updateStroke) { chain ->
-                val result = chain.proceed()
-                module.style()?.layers()?.expandedCandidates()?.syncWordPadding(chain.thisObject)
-                result
+            module.installFeature("Stroke filter padding") {
+                val strokeState = Class.forName("com.tencent.wetype.plugin.hld.alternative.strokefilter.c", false, loader)
+                val updateStroke = HostMembers.bySignature(Class.forName(S6_CLASS, false, loader), Void.TYPE,
+                    strokeState, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
+                module.intercept(updateStroke) { chain ->
+                    val result = chain.proceed()
+                    module.style()?.layers()?.expandedCandidates()?.syncWordPadding(chain.thisObject)
+                    result
+                }
             }
             host = lists
         }
@@ -300,7 +303,7 @@ internal class CandidateLists(loader: ClassLoader) {
     private val holder = Class.forName("${recycler.name}\$ViewHolder", false, loader)
     private val wordHolder = Class.forName("com.tencent.wetype.plugin.hld.alternative.r", false, loader)
     private val holderFor = DrawHooks.method(recycler, "getChildViewHolder", holder, View::class.java)
-    // 59201's holder field q is its bound candidate, and candidate.p0() returns isFake.
+    // The host holder field q is its bound candidate, and candidate.p0() returns isFake.
     private val word = wordHolder.getDeclaredField("q").apply { isAccessible = true }
     private val fake = DrawHooks.method(word.type, "p0", Boolean::class.javaPrimitiveType)
 
