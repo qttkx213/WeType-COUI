@@ -4,6 +4,7 @@ buildscript {
 }
 plugins {
     id("com.android.application") version "9.2.1"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.4.20"
 }
 
 val embedded = providers.gradleProperty("wetypeEmbedded").orNull == "true"
@@ -11,20 +12,24 @@ if (embedded) layout.buildDirectory.set(rootProject.layout.projectDirectory.dir(
 
 android {
     namespace = "local.wetype.couiglass"
-    compileSdk = 37
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
+    buildFeatures.compose = true
     buildFeatures.buildConfig = true
 
     defaultConfig {
         applicationId = "local.wetype.couiglass"
         minSdk = 31
         targetSdk = 37
-        versionCode = 35
-        versionName = "0.5.1"
+        versionCode = 38
+        versionName = "0.6.0"
         buildConfigField("boolean", "EMBEDDED", embedded.toString())
     }
 
     buildTypes {
         debug {
+            // The locally distributed APK uses this signing config. Debuggable Compose disables R8 optimizations.
+            isDebuggable = embedded || providers.gradleProperty("wetypeDebuggable").orNull == "true"
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -42,7 +47,8 @@ android {
 dependencies {
     compileOnly("io.github.libxposed:api:102.0.0")
     implementation("io.github.libxposed:service:102.0.0")
-    implementation("io.github.itoseo:coui:0.0.1-alpha12")
+    implementation("io.github.itoseo:coui:17.0.2")
+    implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.dynamicanimation:dynamicanimation:1.1.0")
     testImplementation("junit:junit:4.13.2")
 }

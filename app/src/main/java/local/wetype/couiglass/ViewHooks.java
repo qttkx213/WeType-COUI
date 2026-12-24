@@ -11,6 +11,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
+import android.widget.PopupWindow;
 
 import io.github.libxposed.api.XposedInterface;
 
@@ -31,6 +32,8 @@ final class ViewHooks {
             KeyboardStyle style = module.style();
             ViewGroup view = (ViewGroup) chain.getThisObject();
             if (style == null) return chain.proceed();
+            FloatingKeyboard floating = style.layers().floatingFrame(view);
+            if (floating != null) return floating.drawFrame(chain);
             // The keyword RecyclerView skips draw() when overscroll is disabled.
             if (hostId(view) == KeyboardStyle.CLIPBOARD_KEYWORDS) {
                 return style.drawClipboardKeywords(chain, view, (Canvas) chain.getArg(0));
@@ -42,6 +45,13 @@ final class ViewHooks {
             KeyboardStyle style = module.style();
             if (style != null) style.layers().popupVisibilityChanging((View) chain.getThisObject(), (int) chain.getArg(0));
             return chain.proceed();
+        });
+        module.intercept(DrawHooks.method(PopupWindow.class, "showAtLocation", void.class,
+                View.class, int.class, int.class, int.class), chain -> {
+            Object result = chain.proceed();
+            KeyboardStyle style = module.style();
+            if (style != null) FloatingKeyboard.shown(style, (PopupWindow) chain.getThisObject());
+            return result;
         });
     }
 
@@ -57,6 +67,10 @@ final class ViewHooks {
         View view = (View) chain.getThisObject();
         MotionEvent event = (MotionEvent) chain.getArg(0);
         KeyboardStyle style = module.style();
+        if (style != null && view instanceof android.widget.HorizontalScrollView row
+                && hostId(view) == KeyboardStyle.CLIPBOARD_ACTION_SCROLL) {
+            return style.dispatchClipboardRow(chain, row, event);
+        }
         if (style != null && style.isInputRoot(view)) {
             boolean editorCheckDragged = false;
             try {
@@ -85,6 +99,7 @@ final class ViewHooks {
                 ? tabs.dispatch(chain, event) : chain.proceed();
         if (style != null) {
             try {
+                style.layers().observeFloatingDrag(view, event, Boolean.TRUE.equals(handled));
                 style.observeButton(view, event, Boolean.TRUE.equals(handled));
             } catch (RuntimeException | LinkageError error) {
                 resetMotion(style, error);
@@ -97,6 +112,8 @@ final class ViewHooks {
         View view = (View) chain.getThisObject();
         KeyboardStyle style = module.style();
         if (style == null) return chain.proceed();
+        FloatingKeyboard floating = style.layers().floatingGrip(view);
+        if (floating != null && floating.drawGrip((Canvas) chain.getArg(0))) return null;
         if (style.layers().ownsPopup(view)) {
             return style.layers().drawPopup(chain);
         }
@@ -105,8 +122,9 @@ final class ViewHooks {
         boolean logo = view instanceof ImageView image && image.getDrawable() instanceof ToolbarLogo;
         Drawable background = view.getBackground();
         ButtonBackground buttonFace = ButtonBackground.find(background);
+        boolean card = background instanceof GroupCard;
         boolean fab = background instanceof CouiFabButton;
-        if (!logo && buttonFace == null && !fab && !(background instanceof SegmentedTabs)) return chain.proceed();
+        if (!logo && buttonFace == null && !card && !fab && !(background instanceof SegmentedTabs)) return chain.proceed();
         RectF face = background instanceof SegmentedTabs tabs ? new RectF(tabs.touchBounds())
                 : new RectF(0f, 0f, view.getWidth(), view.getHeight());
         if (buttonFace != null && background instanceof InsetDrawable inset) {
@@ -116,9 +134,12 @@ final class ViewHooks {
         float density = view.getResources().getDisplayMetrics().density;
         float radius = background instanceof SegmentedTabs tabs ? tabs.getOutlineRadius()
                 : KeySurface.radius(face.width(), face.height(), density);
-        // The padded confirm wrapper can draw the moving face in-place, with no layer handoff.
-        if (!fab && (buttonFace == null || buttonFace.liftMotion)
-                && style.layers().lift(view, view, face, radius, motion, chain)) return null;
+        boolean clipboard = card && hostId(view) == KeyboardStyle.CLIPBOARD_ENTRY
+                || view.getParent() instanceof View parent && hostId(parent) == ClipboardRows.ACTIONS;
+        if (card) radius = Math.min(CouiGlass.groupRadius(density), Math.min(face.width(), face.height()) / 2f);
+        // A full card (including its keyword list) must move above the native row's hard clip.
+        if (!fab && (clipboard || !card && (buttonFace == null || buttonFace.liftMotion))
+                && style.layers().lift(view, view, face, radius, motion, chain, clipboard)) return null;
         if (face.isEmpty()) return chain.proceed();
         Canvas canvas = (Canvas) chain.getArg(0);
         int saved = canvas.save();

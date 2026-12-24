@@ -3,19 +3,20 @@
  */
 package local.wetype.couiglass;
 
-import android.content.Context;
-import android.content.ContextWrapper;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Outline;
 import android.graphics.Point;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RenderEffect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.DrawableWrapper;
 import android.graphics.drawable.LayerDrawable;
-import android.inputmethodservice.InputMethodService;
 import android.util.Log;
 import android.view.RoundedCorner;
 import android.view.View;
@@ -33,6 +34,8 @@ final class KeyboardBackdrop {
     private static final String TAG = "WeTypeCOUI";
     private final Window window;
     private final View root;
+    private final FloatingKeyInsets floatingInsets;
+    private final Outline floatingOutline = new Outline();
     private final ColorDrawable transparent = new ColorDrawable(Color.TRANSPARENT);
     private Drawable originalRoot;
     private Drawable originalWindow;
@@ -41,17 +44,25 @@ final class KeyboardBackdrop {
     private boolean blurFailed;
     private boolean reportedReuse;
     private boolean usedBlur;
+    private View noteBack;
+    private View noteSwitcher;
+    private RenderEffect noteIconTint;
+    private boolean noteIconsDark;
     private final int[] panelLocation = new int[2];
     private Corners corners;
     private boolean dark;
     private float density;
 
     KeyboardBackdrop(Window window, View root) {
-        this.window = window;
-        this.root = root;
+        // Only the docking indicator stays in the IME window. The popup owns a separate
+        // ViewRootImpl and the glass extends above the input view to include its grip.
+        View panel = FloatingKeyboard.panelOf(root);
+        this.window = panel == null ? window : null;
+        this.root = panel == null ? root : panel;
+        floatingInsets = panel != null && root instanceof ViewGroup body ? new FloatingKeyInsets(body) : null;
     }
 
-    boolean apply(boolean dark, boolean enabled) {
+    boolean apply(boolean dark, boolean enabled, EditorInfo editor) {
         if (root.getWidth() <= 0 || root.getHeight() <= 0 || !root.isAttachedToWindow()) return false;
         if (hasExistingBlur()) {
             restore();
@@ -62,7 +73,8 @@ final class KeyboardBackdrop {
             return false;
         }
         float density = root.getResources().getDisplayMetrics().density;
-        boolean blur = enabled && !blurFailed && root.isHardwareAccelerated() && !lacksSampleableContent();
+        boolean blur = enabled && !blurFailed && root.isHardwareAccelerated()
+                && (window == null || !lacksSampleableContent(editor));
         Corners nextCorners = corners(density);
         Drawable background = root.getBackground();
         if (installedRoot == null || background != installedRoot) originalRoot = background;
@@ -77,7 +89,12 @@ final class KeyboardBackdrop {
             installedRoot = new Panel(region, corners, CouiPalette.panel(dark, usedBlur), density, dark);
             KeyboardStyle.invalidateTree(root);
         }
-        if (background != installedRoot) KeyboardStyle.setBackground(root, installedRoot);
+        if (background != installedRoot) {
+            KeyboardStyle.setBackground(root, installedRoot);
+            if (window == null) FloatingKeyboard.invalidateFrame(root);
+        }
+        if (floatingInsets != null) floatingInsets.apply(root);
+        if (window == null) return true;
 
         View decor = window.peekDecorView();
         if (decor != null && decor != root && decor.getBackground() != installedWindow) {
@@ -85,21 +102,25 @@ final class KeyboardBackdrop {
             window.setBackgroundDrawable(transparent);
             installedWindow = decor.getBackground();
         }
+        updateNotesNavTint(decor, editor, dark);
         return true;
     }
 
     boolean needsRepair() {
-        View decor = window.peekDecorView();
+        View decor = window == null ? null : window.peekDecorView();
         return installedRoot != null && (root.getBackground() != installedRoot
                 || decor != null && decor != root && decor.getBackground() != installedWindow);
     }
 
     void restore() {
+        if (floatingInsets != null) floatingInsets.restore();
+        restoreNoteNavTint();
         usedBlur = false;
         if (installedRoot != null && root.getBackground() == installedRoot) {
             KeyboardStyle.setBackground(root, originalRoot);
+            if (window == null) FloatingKeyboard.invalidateFrame(root);
         }
-        View decor = window.peekDecorView();
+        View decor = window == null ? null : window.peekDecorView();
         if (installedWindow != null && decor != null && decor.getBackground() == installedWindow) {
             window.setBackgroundDrawable(originalWindow);
         }
@@ -110,26 +131,59 @@ final class KeyboardBackdrop {
         installedWindow = null;
     }
 
+    private void updateNotesNavTint(View decor, EditorInfo editor, boolean dark) {
+        if (decor == null || !decor.isHardwareAccelerated() || editor == null
+                || !("com.coloros.note".equals(editor.packageName) || "com.oplus.aipaper".equals(editor.packageName))) {
+            restoreNoteNavTint();
+            return;
+        }
+        View back = nativeNavButton(decor, "input_method_nav_back");
+        View switcher = nativeNavButton(decor, "input_method_nav_ime_switcher");
+        if (noteIconTint != null && dark == noteIconsDark && back == noteBack && switcher == noteSwitcher) return;
+        restoreNoteNavTint();
+        if (back == null && switcher == null) return;
+        // Tint the existing IME buttons after drawing. App bar appearance can recolor the
+        // stock drawables asynchronously; it must not hide these buttons against our palette.
+        noteIconTint = RenderEffect.createColorFilterEffect(new PorterDuffColorFilter(
+                dark ? 0xFFECECEF : 0xFF4E4E54, PorterDuff.Mode.SRC_IN));
+        noteIconsDark = dark;
+        noteBack = back;
+        noteSwitcher = switcher;
+        if (back != null) back.setRenderEffect(noteIconTint);
+        if (switcher != null) switcher.setRenderEffect(noteIconTint);
+    }
+
+    private static View nativeNavButton(View decor, String name) {
+        int id = decor.getResources().getIdentifier(name, "id", "android");
+        View button = id != 0 ? decor.findViewById(id) : null;
+        return button != null && button.getClass().getName().startsWith("android.inputmethodservice.navigationbar.")
+                ? button : null;
+    }
+
+    void restoreNoteNavTint() {
+        if (noteBack != null) noteBack.setRenderEffect(null);
+        if (noteSwitcher != null) noteSwitcher.setRenderEffect(null);
+        noteBack = noteSwitcher = null;
+        noteIconTint = null;
+    }
+
     // adjustResize editors that the overlay compat is not currently keeping full-window leave no
     // app content behind the keyboard, so the compositor blur would sample wallpaper/black. Fall
     // back to the opaque neutral base using the same corner geometry instead.
-    private boolean lacksSampleableContent() {
-        return WeTypeModule.editorResizesAway(editorInfo()) && !WeTypeModule.editorContentKept();
-    }
-
-    private EditorInfo editorInfo() {
-        Context context = root.getContext();
-        while (context != null) {
-            if (context instanceof InputMethodService service) return service.getCurrentInputEditorInfo();
-            if (!(context instanceof ContextWrapper wrapper)) break;
-            context = wrapper.getBaseContext();
-        }
-        return null;
+    private static boolean lacksSampleableContent(EditorInfo editor) {
+        return WeTypeModule.editorResizesAway(editor) && !WeTypeModule.editorContentKept();
     }
 
     private Corners corners(float density) {
         float maxCorner = Math.min(root.getWidth(), root.getHeight()) / 2f;
         float top = Math.min(20f * density, maxCorner);
+        if (window == null) {
+            // Reuse ImeRadiusLinearLayout's clip instead of a physical display corner.
+            floatingOutline.setEmpty();
+            if (root.getOutlineProvider() != null) root.getOutlineProvider().getOutline(root, floatingOutline);
+            float radius = FloatingKeyboard.radius(floatingOutline.getRadius(), top, maxCorner);
+            return new Corners(radius, radius, radius);
+        }
         WindowInsets insets = root.getRootWindowInsets();
         if (insets == null) return new Corners(top, 0f, 0f);
         root.getLocationInWindow(panelLocation);
@@ -181,7 +235,7 @@ final class KeyboardBackdrop {
         }
     }
 
-    private static final class Panel extends DrawableWrapper {
+    static final class Panel extends DrawableWrapper {
         private final Corners corners;
         private final int color;
         private final KeyboardPanelLight light;
@@ -194,6 +248,8 @@ final class KeyboardBackdrop {
             this.color = color;
             light = new KeyboardPanelLight(density, dark);
         }
+
+        float radius() { return corners.top(); }
 
         @Override protected void onBoundsChange(Rect bounds) {
             super.onBoundsChange(bounds);
@@ -226,11 +282,12 @@ final class KeyboardBackdrop {
     }
 
     private boolean hasExistingBlur() {
-        WindowManager.LayoutParams params = window.getAttributes();
-        if ((params.flags & WindowManager.LayoutParams.FLAG_BLUR_BEHIND) != 0
-                && params.getBlurBehindRadius() > 0) return true;
-        View decor = window.peekDecorView();
-        if (hasWindowBlurRadius(decor)) return true;
+        if (window != null) {
+            WindowManager.LayoutParams params = window.getAttributes();
+            if ((params.flags & WindowManager.LayoutParams.FLAG_BLUR_BEHIND) != 0
+                    && params.getBlurBehindRadius() > 0) return true;
+            if (hasWindowBlurRadius(window.peekDecorView())) return true;
+        }
         for (View v = root; v != null; v = v.getParent() instanceof View parent ? parent : null) {
             if (v.getBackground() != installedRoot && isBlurDrawable(v.getBackground())) return true;
             if (isBlurDrawable(v.getForeground())) return true;

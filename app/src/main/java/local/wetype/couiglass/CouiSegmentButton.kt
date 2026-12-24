@@ -31,6 +31,18 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sign
 
+internal enum class SegmentDragAxis { PENDING, HORIZONTAL, VERTICAL }
+
+internal fun segmentDragAxis(dx: Float, dy: Float, slop: Int): SegmentDragAxis {
+    val horizontal = abs(dx)
+    val vertical = abs(dy)
+    return when {
+        vertical > slop && vertical > 1.5f * horizontal -> SegmentDragAxis.VERTICAL
+        horizontal > slop -> SegmentDragAxis.HORIZONTAL
+        else -> SegmentDragAxis.PENDING
+    }
+}
+
 /** COUI SegmentButton motion and material in the native host's layout coordinates. */
 internal class CouiSegmentButton(host: View, private val invalidate: () -> Unit) {
     /** Resting indicator rect. Pass slots in visual X order, with stable native IDs. */
@@ -215,13 +227,12 @@ internal class CouiSegmentButton(host: View, private val invalidate: () -> Unit)
 
         fingerX = event.getX(index)
         val fingerY = event.getY(index)
-        val horizontal = abs(fingerX - downX)
-        val vertical = abs(fingerY - downY)
-        if (!isDragging && vertical > slop && vertical > 1.5f * horizontal) {
+        val axis = if (isDragging) null else segmentDragAxis(fingerX - downX, fingerY - downY, slop)
+        if (axis == SegmentDragAxis.VERTICAL) {
             release()
             return pass
         }
-        val started = !isDragging && canGrab && horizontal > slop && vertical <= 1.5f * horizontal &&
+        val started = axis == SegmentDragAxis.HORIZONTAL && canGrab &&
             slots.count { it.enabled } > 1 && canDrag(pressedId)
         if (started) {
             isDragging = true
@@ -349,7 +360,7 @@ internal class CouiSegmentButton(host: View, private val invalidate: () -> Unit)
     }
 
     private fun releaseSlot(x: Float): Slot? {
-        // After horizontal lock, clipboard swipes can finish below the row or past either end.
+        // Once locked, use only X, even when the finger leaves the row.
         val first = slots.firstOrNull { visible(it) } ?: return null
         val last = slots.last { visible(it) }
         val target = when {

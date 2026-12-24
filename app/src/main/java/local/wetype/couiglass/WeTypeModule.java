@@ -1,11 +1,15 @@
 package local.wetype.couiglass;
 
 import android.app.Application;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.inputmethodservice.InputMethodService;
 import android.os.Build;
-import android.text.InputType;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
@@ -31,6 +35,33 @@ public final class WeTypeModule extends XposedModule {
     private InputMethodService service;
     private KeyboardStyle style;
     private boolean overlayEditorBackdrop;
+    private volatile int letterCase;
+    private boolean blockAtStartup;
+    // RemotePreferences holds listeners weakly. Keep this one for the IME process lifetime.
+    private final SharedPreferences.OnSharedPreferenceChangeListener settingsListener = (prefs, key) -> {
+        if (KeyboardSettings.LETTER_CASE.equals(key)) {
+            letterCase = prefs.getInt(key, KeyboardSettings.FOLLOW_SHIFT);
+        }
+    };
+
+    // Scope the command to the live keyboard service, not the main WeType process. Only the
+    // module signing identity may send it. An APK update can detach the old preferences listener.
+    private final BroadcastReceiver keyboardControl = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (style == null || service == null) return;
+            int pid = android.os.Process.myPid();
+            if (KeyboardSettings.STATUS.equals(intent.getAction()) && isOrderedBroadcast()) {
+                setResultCode(pid);
+                setResultData(BuildConfig.VERSION_NAME);
+                getResultExtras(true).putBoolean(HotUpdateBlocker.KEY, blockAtStartup);
+            } else if (KeyboardSettings.RESTART.equals(intent.getAction()) && intent.getIntExtra("pid", -1) == pid) {
+                trace("Restart requested by module settings");
+                android.os.Process.killProcess(pid);
+            }
+        }
+    };
+
+    int letterCase() { return letterCase; }
     private static volatile boolean editorContentKept;
 
     @Override public void onModuleLoaded(ModuleLoadedParam param) {
@@ -48,7 +79,8 @@ public final class WeTypeModule extends XposedModule {
         if (param.isFirstPackage() && PACKAGE.equals(param.getPackageName()) && process != null
                 && (process.equals(PACKAGE) || process.startsWith(PACKAGE + ":"))) {
             installFeature("WeType RFix filter", () -> {
-                if (blocksHotUpdates()) {
+                blockAtStartup = blocksHotUpdates();
+                if (blockAtStartup) {
                     // This runs before Application.attach(), where WeType can already load a patch.
                     HotUpdateBlocker.install(this, param.getClassLoader());
                 }
@@ -164,6 +196,23 @@ public final class WeTypeModule extends XposedModule {
     private void installHostHooks(InputMethodService ime) {
         hostHooksInstalled = true;
         ClassLoader loader = ime.getClass().getClassLoader();
+        if (!BuildConfig.EMBEDDED) installFeature("Keyboard status", () -> {
+            IntentFilter filter = new IntentFilter(KeyboardSettings.STATUS);
+            filter.addAction(KeyboardSettings.RESTART);
+            Context app = ime.getApplicationContext();
+            if (Build.VERSION.SDK_INT >= 33) {
+                app.registerReceiver(keyboardControl, filter, KeyboardSettings.CONTROL, null, Context.RECEIVER_EXPORTED);
+            } else {
+                app.registerReceiver(keyboardControl, filter, KeyboardSettings.CONTROL, null);
+            }
+        });
+        if (!BuildConfig.EMBEDDED) installFeature("Keyboard preferences", () -> {
+            if ((getFrameworkProperties() & PROP_CAP_REMOTE) == 0) return;
+            SharedPreferences prefs = getRemotePreferences(HotUpdateBlocker.GROUP);
+
+            prefs.registerOnSharedPreferenceChangeListener(settingsListener);
+            letterCase = prefs.getInt(KeyboardSettings.LETTER_CASE, KeyboardSettings.FOLLOW_SHIFT);
+        });
         installFeature("Host resource names", () -> {
             int recognized = HostResources.install(loader, ime.getResources());
             long version = ime.getPackageManager().getPackageInfo(PACKAGE, 0).getLongVersionCode();
@@ -180,8 +229,10 @@ public final class WeTypeModule extends XposedModule {
         }
         // Every feature validates its own bridge. A moved Canvas method must not disable the window or View hooks.
         installFeature("View button effects", new ViewHooks(this)::install);
+        installFeature("Live floating keyboard", () -> FloatingKeyboard.install(this, loader));
         installFeature("Self-drawn keys", () -> new DrawHooks(this, loader).install());
         installFeature("Candidate highlight", () -> DrawHooks.installCandidateHighlight(this, loader));
+        installFeature("Clipboard swipe actions", () -> ClipboardRows.install(this));
         installFeature("Clipboard preview container", () -> ClipboardPreviewControls.install(loader));
         installFeature("Keyboard page transitions", () -> PageMotion.install(this, loader));
         installFeature("Toolbar pages", () -> ToolbarPager.install(this, loader));
@@ -216,12 +267,8 @@ public final class WeTypeModule extends XposedModule {
     }
 
     private void updateEditorBackdrop(EditorInfo editor) {
-        boolean overlay = editorResizesAway(editor)
-                || (editor != null && ("com.oplus.aipaper".equals(editor.packageName)
-                || "com.coloros.note".equals(editor.packageName))
-                && (editor.inputType & (InputType.TYPE_MASK_CLASS | InputType.TYPE_MASK_VARIATION))
-                        == (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT)
-                && (editor.imeOptions & EditorInfo.IME_MASK_ACTION) == EditorInfo.IME_ACTION_NONE);
+        // Notes use native IME insets for their editing toolbar and navigation buttons.
+        boolean overlay = editorResizesAway(editor);
         if (editor != null && "com.itos.coui.demo".equals(editor.packageName)
                 && (editor.imeOptions & EditorInfo.IME_MASK_ACTION) == EditorInfo.IME_ACTION_SEARCH) {
             try {

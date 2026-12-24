@@ -21,6 +21,16 @@ public final class AlphaKeyLabelsTest {
         assertEquals("Q", AlphaKeyLabels.display("Q", q, 0, false));
     }
 
+    @Test public void overridesOnlyMatchingLetterGlyphsAcrossShiftModes() {
+        for (int mode = 0; mode <= 5; mode++) {
+            assertEquals("Q", AlphaKeyLabels.display("q", 'q', mode, false, KeyboardSettings.UPPER));
+            assertEquals("q", AlphaKeyLabels.display("Q", 'q', mode, true, KeyboardSettings.LOWER));
+            assertEquals("A", AlphaKeyLabels.display("A", 'q', mode, true, KeyboardSettings.LOWER));
+            assertEquals("ABC", AlphaKeyLabels.display("ABC", 'a', mode, true, KeyboardSettings.LOWER));
+        }
+        assertEquals("q", AlphaKeyLabels.display("Q", 'q', 1, false, 99));
+    }
+
     @Test public void leavesReusedIdsAndNonLetterLabelsAlone() {
         assertEquals('a', AlphaKeyLabels.keyLetter(AlphaKeyLabels.keyPrefix(KEYS + "S9DoublePinQwertyKeyboard"), "S2_key_a"));
         assertEquals('a', AlphaKeyLabels.keyLetter(AlphaKeyLabels.keyPrefix(KEYS + "S17WuBiQwertyKeyboard"), "S2_key_a"));

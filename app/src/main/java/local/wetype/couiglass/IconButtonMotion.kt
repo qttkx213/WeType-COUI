@@ -88,7 +88,11 @@ internal class IconButtonMotion(private val invalidateOverlay: (() -> Unit)? = n
 
     fun sample(key: Any?): Press? = if (Looper.myLooper() === main.looper) keys[key] else null
 
-    fun cancelUnder(container: View) {
+    // A parent scroll taking over is a release, not a detached item. Keep the return springs.
+    fun releaseUnder(container: View) = endUnder(container, immediate = false)
+    fun cancelUnder(container: View) = endUnder(container, immediate = true)
+
+    private fun endUnder(container: View, immediate: Boolean) {
         val iterator = keys.values.iterator()
         var removed = false
         while (iterator.hasNext()) {
@@ -96,6 +100,10 @@ internal class IconButtonMotion(private val invalidateOverlay: (() -> Unit)? = n
             var current: View? = press.target
             while (current != null && current !== container) current = current.parent as? View
             if (current == null) continue
+            if (!immediate) {
+                if (press.pointerId >= 0) press.release(null)
+                continue
+            }
             iterator.remove()
             press.dispose()
             press.target.invalidate()
@@ -130,7 +138,9 @@ internal class IconButtonMotion(private val invalidateOverlay: (() -> Unit)? = n
                 while (child !== boundary) {
                     val parent = child.parent as? ViewGroup ?: break
                     child = parent
-                    // The candidate list is clipped to the native slot even while its sibling button moves.
+                    // Keep off-screen clipboard actions behind the scroll edge; the root lifts visible faces.
+                    if (parent.hostId == KeyboardStyle.CLIPBOARD_ACTION_SCROLL) break
+                    // The candidate list stays clipped to its slot while a sibling button moves.
                     if (parent.hostId == KeyboardStyle.CANDIDATE_NORMAL_CONTAINER) continue
                     if (!overflowing.add(parent)) break
                 }

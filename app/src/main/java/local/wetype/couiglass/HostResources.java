@@ -17,18 +17,22 @@ final class HostResources {
     private static final String SYMBOLS = """
             7f090072 alternative_item_root
             7f090073 alternative_py_item_root
+            7f09008c associate_container_rv
             7f0900a8 below_bg_fl
             7f0900a9 below_view
             7f0900d9 button_ikb
             7f0900e7 candidate_container
             7f0900fe candidate_normal_container_rl
             7f090108 candidate_type_tab_container
+            7f090133 clipboard_action_container
+            7f090135 clipboard_action_delete_confirm
             7f090139 clipboard_container_icon
             7f09013b clipboard_content_tv
             7f090144 clipboard_item_container
             7f090145 clipboard_item_container_fold_bottom_part1
             7f090146 clipboard_item_container_fold_bottom_part2
             7f090148 clipboard_key_information_rv
+            7f090149 clipboard_more_btn
             7f09014a clipboard_scroll_view
             7f090151 close_candidate_iv
             7f090192 custom_phrase_content_tv
@@ -110,6 +114,8 @@ final class HostResources {
             7f0904f6 setting_index_container_ll
             7f0904fe setting_toolbar_recyclerview
             7f0904ff shape_iv
+            7f09053b strike_container_rl
+            7f09053c strike_inner_container_hs
             7f09053e stroke_divider_1
             7f09053f stroke_divider_2
             7f090540 stroke_divider_3

@@ -11,6 +11,7 @@ import android.graphics.RenderNode;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -33,8 +34,12 @@ final class KeyboardLayers {
     private final Path previewClip = new Path();
     private final ListEdgeFade previewFade = new ListEdgeFade(true);
     private final RectF faceBounds = new RectF();
+    private final Rect visibleFace = new Rect();
     private final Matrix previewFit = new Matrix();
     private View root;
+    private View dockedRoot;
+    private FloatingKeyboard floating;
+    private FloatingKeyboard resize;
     private SymbolPopup popup;
     private boolean recording;
 
@@ -44,7 +49,71 @@ final class KeyboardLayers {
         keyboard.setClipToBounds(false);
     }
 
-    void bind(View view) { root = view; }
+    void bind(View view) {
+        root = view;
+        if (view == null) clearFloating();
+    }
+
+    boolean hasFloatingRoot() { return floating != null; }
+
+    boolean usingLiveGlass(Object host) {
+        return floating != null && floating.usingLiveGlass(host);
+    }
+
+    // InputMethodService.setInputView/onWindowShown can run again with just the dock indicator.
+    boolean keepFloatingRoot(View input) {
+        if (floating == null || input == root) return false;
+        dockedRoot = input;
+        return true;
+    }
+
+    void attachFloating(FloatingKeyboard next) {
+        if (next.body instanceof ImageView) {
+            if (resize != null) resize.dispose();
+            resize = next;
+            return;
+        }
+        View dock = floating == null ? root : dockedRoot;
+        clearFloating();
+        // Keep the drag strip out of page snapshots, key recording and motion coordinates.
+        style.bind(next.body);
+        dockedRoot = dock;
+        floating = next;
+    }
+
+    void detachFloating(FloatingKeyboard old) {
+        if (old == resize) {
+            resize.dispose();
+            resize = null;
+        } else if (old == floating) {
+            View dock = dockedRoot;
+            clearFloating();
+            if (dock != null) style.bind(dock);
+            else style.unbind();
+        }
+    }
+
+    private void clearFloating() {
+        if (floating != null) floating.dispose();
+        if (resize != null) resize.dispose();
+        floating = resize = null;
+        dockedRoot = null;
+    }
+
+    FloatingKeyboard floatingFrame(View view) {
+        if (floating != null && view == floating.frame) return floating;
+        return resize != null && view == resize.frame ? resize : null;
+    }
+
+    void observeFloatingDrag(View view, MotionEvent event, boolean handled) {
+        if (floating != null) floating.observeDrag(view, event, handled);
+    }
+
+    FloatingKeyboard floatingGrip(View view) {
+        if (floating != null && view == floating.grip) return floating;
+        return resize != null && view == resize.grip ? resize : null;
+    }
+
     void syncCandidateGrid() {
         expandedCandidates.sync(root);
         candidateGrid.sync(style, root, expandedCandidates.getWordList(), expandedCandidates.getDeleteKey());
@@ -174,7 +243,14 @@ final class KeyboardLayers {
 
     boolean lift(View view, Object id, RectF face, float radius, IconButtonMotion.Press press,
                  XposedInterface.Chain chain) throws Throwable {
+        return lift(view, id, face, radius, press, chain, false);
+    }
+
+    boolean lift(View view, Object id, RectF face, float radius, IconButtonMotion.Press press,
+                 XposedInterface.Chain chain, boolean clipboard) throws Throwable {
         if (!recording || !press.overflows() || face.isEmpty()
+                || (clipboard && (!view.getLocalVisibleRect(visibleFace)
+                    || !visibleFace.contains(0, 0, view.getWidth(), view.getHeight())))
                 || view.getWidth() <= 0 || view.getHeight() <= 0) {
             // Android can refresh a child's display list separately from its parent's recording.
             // If this draw stays in place, don't replay an older lifted recording over it.
@@ -182,6 +258,7 @@ final class KeyboardLayers {
             return false;
         }
         LiftedKey key = lifted.computeIfAbsent(id, ignored -> new LiftedKey(view));
+        key.clipboard = clipboard;
         key.face.set(face);
         key.radius = radius;
         boolean clipped = style.clipLiftedPreview(view, key.clip, previewFade);
@@ -223,11 +300,21 @@ final class KeyboardLayers {
             key.mapping.postConcat(previewFit);
             facePath.transform(previewFit);
         } else {
-            // Keep other raised faces inside the physical window.
-            float horizontal = horizontalShift(faceBounds, root.getWidth());
-            if (horizontal != 0f) {
-                key.mapping.postTranslate(horizontal, 0f);
-                facePath.offset(horizontal, 0f);
+            // The floating body is clipped below the grip and above the resize strip.
+            float vertical = 0f;
+            int inset = 0;
+            if (floating != null || key.clipboard) {
+                vertical = Math.max(0f, -faceBounds.top) - Math.max(0f, faceBounds.bottom - root.getHeight());
+            }
+            if (floating != null) {
+                inset = floating.keyInset(faceBounds.top + vertical, faceBounds.bottom + vertical,
+                        key.radius, faceBounds.width());
+            }
+            float horizontal = Math.max(0f, inset - faceBounds.left)
+                    - Math.max(0f, faceBounds.right + inset - root.getWidth());
+            if (horizontal != 0f || vertical != 0f) {
+                key.mapping.postTranslate(horizontal, vertical);
+                facePath.offset(horizontal, vertical);
             }
         }
         if (blur) blurMask.addPath(facePath);
@@ -250,6 +337,7 @@ final class KeyboardLayers {
         final RectF face = new RectF();
         final Rect clip = new Rect();
         float radius;
+        boolean clipboard;
         final Matrix transform = new Matrix();
         final Matrix mapping = new Matrix();
 

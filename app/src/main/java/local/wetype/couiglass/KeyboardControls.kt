@@ -48,6 +48,7 @@ internal object KeyboardControls {
     ) {
         NUMBER(HOST + "keyboard.selfdraw.S4NumberKeyboard", 0x7f090498, "S4_recycleview", "S4_key_", "S4_key_0"),
         STROKE(HOST + "keyboard.selfdraw.S7StrokeT9Keyboard", 0x7f09055e, "S7_recycleview", "S7_key_", "symbol"),
+        FULL_HANDWRITING(HOST + "keyboard.selfdraw.HandWriteFullScreenKeyboard", 0x7f09027a, "hw_symbol_recyclerview", null, "enter"),
         HANDWRITING(HOST + "keyboard.selfdraw.HandWriteKeyboard", 0x7f09027a, "hw_symbol_recyclerview", null, "enter"),
     }
 
@@ -86,11 +87,13 @@ internal object KeyboardControls {
         module.intercept(controls.drawIcon) { chain ->
             val style = module.style() ?: return@intercept chain.proceed()
             val keyboard = controls.drawerOwner.invoke(chain.thisObject) as View
-            if (keyboard.javaClass.name != EMOJI_KEYBOARD || !style.draws(keyboard)) return@intercept chain.proceed()
+            val emoji = keyboard.javaClass.name == EMOJI_KEYBOARD
+            if ((!emoji && !SymbolCategories.isKeyboard(keyboard)) || !style.draws(keyboard)) return@intercept chain.proceed()
             val key = chain.getArg(1)
             val data = controls.keyData.invoke(key)
             val id = controls.keyId.invoke(data) as String?
-            val face = emojiActionBounds(keyboard, id) ?: return@intercept chain.proceed()
+            val face = (if (emoji) emojiActionBounds(keyboard, id) else SymbolCategories.returnBounds(keyboard, id))
+                ?: return@intercept chain.proceed()
             val native = controls.keyBounds.invoke(key) as Rect
             val canvas = chain.getArg(0) as Canvas
             val saved = canvas.save()
@@ -139,7 +142,7 @@ internal object KeyboardControls {
             val touch = DrawHooks.method(strip, "dispatchTouchEvent", Boolean::class.javaPrimitiveType, MotionEvent::class.java)
             module.intercept(DrawHooks.method(strip, "F", Boolean::class.javaPrimitiveType, MotionEvent::class.java)) { chain ->
                 val tray = numericTray
-                if (tray?.hidesStock == true && tray.layout == TrayLayout.HANDWRITING && tray.strip === chain.thisObject &&
+                if (tray?.hidesStock == true && tray.layout.numberedKeys == null && tray.strip === chain.thisObject &&
                     tray.bypassHandwritingMove(chain.getArg(0) as MotionEvent)) false else chain.proceed()
             }
             module.deoptimize(touch)
@@ -149,6 +152,7 @@ internal object KeyboardControls {
         } catch (error: LinkageError) {
             module.warn("Using original handwriting symbol selector", error)
         }
+        module.installFeature("Handwriting mask corners") { HandwritingMask.install(module, loader) }
         try {
             installHandwritingColumn(module, loader, controls)
         } catch (error: ReflectiveOperationException) {
@@ -223,7 +227,7 @@ internal object KeyboardControls {
         if (strip == null || stock == null || frame == null) return
         updateNumericTray(stock) {
             val tray = numericTray ?: NumericTray(style, strip, stock, native,
-                TrayLayout.entries.first { it.stripId == strip.hostId }).also { numericTray = it }
+                TrayLayout.entries.first { it.keyboardClass == strip.parentView()?.javaClass?.name }).also { numericTray = it }
             if (!tray.sync()) {
                 releaseNumericTray()
                 return
@@ -256,7 +260,7 @@ internal object KeyboardControls {
         if (view.visibility != View.VISIBLE || view.alpha == 0f || view !is ViewGroup) return null
         val layout = TrayLayout.entries.firstOrNull { it.keyboardClass == view.javaClass.name }
         if (layout != null) {
-            if (layout == TrayLayout.HANDWRITING && !handwritingTrayEnabled) return null
+            if (layout.numberedKeys == null && !handwritingTrayEnabled) return null
             return view.findHostViewById<ViewGroup>(layout.stripId)?.takeIf {
                 it.parent === view && it.visibility == View.VISIBLE && it.alpha != 0f
             }
@@ -306,6 +310,12 @@ internal object KeyboardControls {
             rowControl(view) != null -> original as? StockRowBackground ?: StockRowBackground(view, original)
             else -> null
         }
+    }
+
+    fun symbolReturnKey(keyboard: View): Pair<Rect, Rect>? {
+        val controls = host ?: return null
+        val key = controls.findKey.invoke(keyboard, "return", false) ?: return null
+        return (controls.keyBounds.invoke(key) as Rect) to (controls.hitBounds.invoke(key) as Rect)
     }
 
     /** Aligns both action key faces with the category track inside their native hit bounds. */
@@ -410,6 +420,7 @@ internal object KeyboardControls {
         private val motionBounds = Rect()
         private val segment = CouiSegmentButton(group) { invalidateSelf() }
         private var captured = false
+        private var widerActionWidth: Float? = null
 
         init {
             group.addOnLayoutChangeListener(this)
@@ -421,28 +432,42 @@ internal object KeyboardControls {
             if (view.background === this) {
                 alignTrack(view as ViewGroup)
             } else {
-                if (view.background !is EmojiCategories) view.translationX = 0f
+                if (view.background !is EmojiCategories) {
+                    view.translationX = 0f
+                    view.scaleX = 1f
+                }
                 view.removeOnLayoutChangeListener(this)
             }
         }
 
         private fun alignTrack(group: ViewGroup) {
             val keyboard = group.parentView() ?: return
+            widerActionWidth = null
+            var scale = 1f
             val translation = try {
                 val keys = actionKeys(keyboard)
                 if (keys == null || !keys.outerDelete || !layoutTrack(group, slots(group))) {
                     0f
                 } else {
-                    val center = keyboard.width / 2f
-                    val halfWidth = track.width() / 2f
-                    // Keep the RecyclerView and its native touch dispatch together.
-                    if (mirroredBackFace(keyboard.width, keys, center - halfWidth, center + halfWidth) != null) {
-                        center - group.left - track.centerX()
+                    val rowWidth = keyboard.width
+                    val sideSpace = (rowWidth - track.width()) / 2f
+                    if (mirroredBackFace(rowWidth, keys, sideSpace, rowWidth - sideSpace) != null) {
+                        val outerLimit = maxOf(4f * density, keys.backHit.left.toFloat(), rowWidth - keys.deleteHit.right.toFloat())
+                        val innerLimit = minOf(keys.backHit.right.toFloat(), rowWidth - keys.deleteHit.left.toFloat())
+                        widerEmojiActionLayout(sideSpace, outerLimit, innerLimit, 3f * density,
+                            keys.backWidth, minOf(keys.backWidth, keys.deleteWidth), 6f * density)?.let { (side, width) ->
+                            // If needed, extend the centered rail with its native touch coordinates.
+                            scale = (rowWidth - 2f * side) / track.width()
+                            widerActionWidth = width
+                        }
+                        val pivot = group.pivotX
+                        rowWidth / 2f - group.left - pivot - (track.centerX() - pivot) * scale
                     } else 0f
                 }
             } catch (_: ReflectiveOperationException) {
                 0f
             }
+            group.scaleX = scale
             group.translationX = translation
         }
 
@@ -484,7 +509,19 @@ internal object KeyboardControls {
             if (bottom - top < 2f) return null
 
             val rowWidth = keyboard.width
+            val edgePadding = 4f * density
+            val trackGap = 3f * density
+            val backLeft = maxOf(edgePadding, backHit.left.toFloat())
+            val backRight = minOf(actionTrack.left - trackGap, backHit.right.toFloat())
+            val deleteLeft = maxOf(actionTrack.right + trackGap, deleteHit.left.toFloat())
+            val deleteRight = minOf(rowWidth - edgePadding, deleteHit.right.toFloat())
+
+            // When Send occupies the outside slot, keep the native return/segment/delete/send order.
             if (keys.outerDelete) {
+                val centered = centeredEmojiActionSpan(back, rowWidth, actionTrack.left, actionTrack.right,
+                    backLeft, backRight, deleteLeft, deleteRight, widerActionWidth ?: keys.backWidth,
+                    minOf(keys.backWidth, keys.deleteWidth))
+                if (centered != null) return RectF(centered.first, top, centered.second, bottom)
                 val mirrored = mirroredBackFace(rowWidth, keys, actionTrack.left, actionTrack.right)
                 if (mirrored != null) {
                     val (left, right) = mirrored
@@ -493,12 +530,6 @@ internal object KeyboardControls {
                 }
             }
 
-            val edgePadding = 4f * density
-            val trackGap = 3f * density
-            val backLeft = maxOf(edgePadding, backHit.left.toFloat())
-            val backRight = minOf(actionTrack.left - trackGap, backHit.right.toFloat())
-            val deleteLeft = maxOf(actionTrack.right + trackGap, deleteHit.left.toFloat())
-            val deleteRight = minOf(rowWidth - edgePadding, deleteHit.right.toFloat())
             val width = minOf(keys.backWidth, backRight - backLeft, deleteRight - deleteLeft)
             if (width < 2f) return null
             val left = if (back) backRight - width else deleteLeft
@@ -614,10 +645,7 @@ internal object KeyboardControls {
             if (captured) {
                 if (ending) unlock(group)
                 if (action == MotionEvent.ACTION_UP && touch.commitId != null) {
-                    // Allow downward drift after capture, but cancel a release up in the emoji grid.
-                    if (event.y >= track.top - slop) {
-                        slots.firstOrNull { it.index == touch.commitId && it.clickable }?.item?.performClick()
-                    }
+                    slots.firstOrNull { it.index == touch.commitId && it.clickable }?.item?.performClick()
                     updateSegment(group, slots, selected(group))
                 }
                 return true
@@ -631,6 +659,8 @@ internal object KeyboardControls {
                     alignTrack(group)
                 } else {
                     group.translationX = 0f
+                    group.scaleX = 1f
+                    widerActionWidth = null
                     segment.cancel()
                     unlock(group)
                     style.motion().sample(group)?.takeIf { it.pointerId >= 0 }?.release(null)
@@ -685,6 +715,11 @@ internal object KeyboardControls {
         data class Geometry(val fill: Int, val top: Int, val bottom: Int, val pageGap: Int)
 
         fun geometry(keyboard: View, stock: View, layout: TrayLayout): Geometry? {
+            if (layout == TrayLayout.FULL_HANDWRITING) {
+                val space = controls.findKey.invoke(keyboard, "space", false)
+                return Geometry(space?.let { keyFill.invoke(it) as Int } ?: Color.WHITE, stock.paddingTop,
+                    stock.height - stock.paddingBottom, (4f * stock.resources.displayMetrics.density).roundToInt())
+            }
             // The replacement shares the stock RecyclerView's FrameLayout slot.
             KeyboardLayers.localToRoot(keyboard, stock, keyboardToStock)
             val lower = controls.findKey.invoke(keyboard, layout.lowerKey, false)
@@ -766,7 +801,8 @@ internal object KeyboardControls {
         private var visiblePage = 0
         private var dark = style.dark()
         private var pageCount = 1
-        private val menu = NumericMenu(style, context)
+        private val horizontal = layout == TrayLayout.FULL_HANDWRITING
+        private val menu = NumericMenu(style, context, horizontal)
         private val nextLabel = TextView(context).apply {
             setSingleLine()
             gravity = Gravity.CENTER
@@ -831,11 +867,11 @@ internal object KeyboardControls {
         }
 
         init {
-            orientation = VERTICAL
+            orientation = if (horizontal) HORIZONTAL else VERTICAL
             isMotionEventSplittingEnabled = false
             clipToPadding = false
-            addView(menu, numericRowParams())
-            addView(next, numericRowParams())
+            addView(menu, numericRowParams(horizontal))
+            addView(next, numericRowParams(horizontal))
         }
 
         fun bypassHandwritingMove(event: MotionEvent): Boolean {
@@ -879,11 +915,19 @@ internal object KeyboardControls {
                 setStripBottomPadding(bottomPadding)
                 appliedStripBottomPadding = bottomPadding
             }
-            // Keep the stock row's touch height when possible. A short tray still has a symbol and a page button.
-            val nativeHeight = stock.getChildAt(0)?.height?.takeIf { it > 0 }?.toFloat() ?: 48f * density
-            val slots = (availableHeight / nativeHeight).roundToInt().coerceAtLeast(2)
-            val perPage = if (data.size <= slots) slots else slots - 1
-            val pageGap = if (data.size > slots) geometry.pageGap else 0
+            val perPage = if (horizontal) {
+                // Reserve the same width for the page key on every page, including the last one.
+                val width = stock.width - stock.paddingLeft - stock.paddingRight
+                val labelWidth = nextLabel.paint.measureText(if (chinese) "下页" else "First") + 8f * density
+                val cell = maxOf(stock.getChildAt(0)?.width ?: 0, (36f * density).roundToInt(), labelWidth.roundToInt())
+                handwritingPageSize(width, cell, geometry.pageGap, data.size) ?: return false
+            } else {
+                // Keep the stock row's touch height when possible.
+                val nativeHeight = stock.getChildAt(0)?.height?.takeIf { it > 0 }?.toFloat() ?: 48f * density
+                val slots = (availableHeight / nativeHeight).roundToInt().coerceAtLeast(2)
+                if (data.size <= slots) slots else slots - 1
+            }
+            val pageGap = if (data.size > perPage) geometry.pageGap else 0
             updateLayout(geometry, perPage, pageGap)
             val dark = style.dark()
             if (this.adapter === adapter && entries == data && rowsPerPage == perPage && this.dark == dark) {
@@ -944,8 +988,8 @@ internal object KeyboardControls {
                 menu.layoutParams = menuLayout
             }
             val nextLayout = next.layoutParams as LayoutParams
-            if (nextLayout.topMargin != pageGap) {
-                nextLayout.topMargin = pageGap
+            if ((if (horizontal) nextLayout.marginStart else nextLayout.topMargin) != pageGap) {
+                if (horizontal) nextLayout.marginStart = pageGap else nextLayout.topMargin = pageGap
                 next.layoutParams = nextLayout
             }
             menu.setDigitFill(geometry.fill)
@@ -990,7 +1034,10 @@ internal object KeyboardControls {
         override fun onTouchEvent(event: MotionEvent) = true
     }
 
-    private class NumericMenu(private val style: KeyboardStyle, context: Context) : LinearLayout(context) {
+    private class NumericMenu(
+        private val style: KeyboardStyle, context: Context, private val horizontal: Boolean,
+    ) : LinearLayout(context) {
+        private val segments = if (horizontal) HandwritingSegments(style, this) else null
         private val density = resources.displayMetrics.density
         private val slop = ViewConfiguration.get(context).scaledTouchSlop
         private val surface = ButtonBackground(style, this, null)
@@ -1002,16 +1049,21 @@ internal object KeyboardControls {
         private var previewHeight = 0
 
         init {
-            orientation = VERTICAL
-            background = surface
+            orientation = if (horizontal) HORIZONTAL else VERTICAL
+            if (!horizontal) background = surface
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            super.onLayout(changed, l, t, r, b)
+            segments?.layout()
         }
 
         fun setRows(rows: List<View>, emptySlots: Int) {
             cancelSelection()
             previewAlpha.snapTo(0f)
             removeAllViews()
-            for (row in rows) addView(row, numericRowParams())
-            if (emptySlots > 0) addView(View(context), numericRowParams(emptySlots.toFloat()))
+            for (row in rows) addView(row, numericRowParams(horizontal))
+            if (emptySlots > 0) addView(View(context), numericRowParams(horizontal, emptySlots.toFloat()))
             clearRowBackgrounds()
         }
 
@@ -1029,6 +1081,16 @@ internal object KeyboardControls {
         }
 
         override fun dispatchDraw(canvas: Canvas) {
+            if (segments != null) {
+                val saved = canvas.save()
+                try {
+                    segments.draw(canvas)
+                    super.dispatchDraw(canvas)
+                } finally {
+                    canvas.restoreToCount(saved)
+                }
+                return
+            }
             val opacity = (previewAlpha.value.coerceIn(0f, 1f) * Color.alpha(fill)).roundToInt()
             if (opacity > 0 && previewHeight > 0 && width > 0 && height > 0) {
                 val inset = minOf(2f * density, width / 8f, previewHeight / 8f)
@@ -1047,6 +1109,7 @@ internal object KeyboardControls {
         override fun onInterceptTouchEvent(event: MotionEvent) = true
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (segments != null) return segments.dispatch(event)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     if (!isEnabled) return false
@@ -1090,6 +1153,7 @@ internal object KeyboardControls {
         }
 
         fun cancelSelection() {
+            segments?.cancel()
             if (!tracking) return
             tracking = false
             isPressed = false
@@ -1099,6 +1163,37 @@ internal object KeyboardControls {
         }
     }
 
-    private fun numericRowParams(weight: Float = 1f) =
-        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, weight)
+    private fun numericRowParams(horizontal: Boolean, weight: Float = 1f) =
+        if (horizontal) LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, weight)
+        else LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, weight)
+}
+
+/** Center both faces in their visible side gaps without extending the native touch slots. */
+internal fun centeredEmojiActionSpan(
+    back: Boolean, rowWidth: Int, trackLeft: Float, trackRight: Float,
+    backLeft: Float, backRight: Float, deleteLeft: Float, deleteRight: Float,
+    preferredWidth: Float, minWidth: Float,
+): Pair<Float, Float>? {
+    val backCenter = trackLeft / 2f
+    val deleteCenter = (trackRight + rowWidth) / 2f
+    val halfWidth = minOf(preferredWidth / 2f, backCenter - backLeft, backRight - backCenter,
+        deleteCenter - deleteLeft, deleteRight - deleteCenter)
+    if (halfWidth < maxOf(1f, minWidth / 2f)) return null
+    val center = if (back) backCenter else deleteCenter
+    return (center - halfWidth) to (center + halfWidth)
+}
+
+/** Returns the new side space and action width, or null to retain the previous layout. */
+internal fun widerEmojiActionLayout(
+    sideSpace: Float, outerLimit: Float, innerLimit: Float, trackGap: Float,
+    preferredWidth: Float, minWidth: Float, extraWidth: Float,
+): Pair<Float, Float>? {
+    val center = sideSpace / 2f
+    val baseWidth = minOf(preferredWidth, 2f * (center - outerLimit),
+        2f * (minOf(innerLimit, sideSpace - trackGap) - center))
+    if (baseWidth < maxOf(2f, minWidth)) return null
+    val width = baseWidth + extraWidth
+    val gap = minOf((sideSpace - width) / 2f, innerLimit - width)
+    if (gap < maxOf(outerLimit, trackGap)) return null
+    return (width + 2f * gap) to width
 }

@@ -45,6 +45,8 @@ internal class SymbolCategories(
         shader = fade
         blendMode = BlendMode.DST_OUT
     }
+    private var returnFace: RectF? = null
+    private var railShift = 0f
     private var iconHeight = 0
     private var boundWidth = 0
     private var drawing = false
@@ -52,13 +54,14 @@ internal class SymbolCategories(
     private var captured = false
     private var pendingSelection: Int? = null
     private var dragX = 0f
-    private var dragY = 0f
     private var edgeTime = 0L
     private val edgeScroll = Runnable { scrollAtEdge() }
     private val refreshCells = Runnable {
         val group = owner.get() ?: return@Runnable
+        if (group.background !== this || !isVisible) return@Runnable
+        alignReturn(group)
         val width = viewportWidth(group)
-        if (group.background === this && width > 0 && width != boundWidth) {
+        if (width > 0 && width != boundWidth) {
             boundWidth = width
             rebindCells(group)
         }
@@ -73,16 +76,65 @@ internal class SymbolCategories(
                                 oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int) {
         if (view.background !== this) {
             view.removeOnLayoutChangeListener(this)
-        } else if (viewportWidth(view as ViewGroup) != boundWidth) {
-            view.removeCallbacks(refreshCells)
-            view.post(refreshCells)
+        } else {
+            alignReturn(view as ViewGroup)
+            if (viewportWidth(view) != boundWidth) {
+                view.removeCallbacks(refreshCells)
+                view.post(refreshCells)
+            }
+        }
+    }
+
+    private fun resetAlignment(group: ViewGroup) {
+        if (returnFace == null) return
+        if (group.translationX == railShift) group.translationX = 0f
+        returnFace = null
+        (group.parent as? View)?.invalidate()
+    }
+
+    private fun alignReturn(group: ViewGroup) {
+        val keyboard = group.parent as? View ?: return
+        val keys = try {
+            KeyboardControls.symbolReturnKey(keyboard)
+        } catch (_: ReflectiveOperationException) {
+            null
+        }
+        val expectedShift = if (returnFace == null) 0f else railShift
+        if (keys == null || iconHeight <= 0 || !isVisible || group.scaleX != 1f || group.translationX != expectedShift) {
+            resetAlignment(group)
+            return
+        }
+        val (face, hit) = keys
+        val railWidth = group.width - group.paddingLeft - group.paddingRight - inset
+        val free = keyboard.width - railWidth
+        val gap = symbolFooterGap(free, face.width(), hit.left, hit.right, 3f * density)
+        if (gap == null || railWidth <= 0f || face.isEmpty || hit.isEmpty) {
+            resetAlignment(group)
+            return
+        }
+        // Move the real scrolling view so Android maps touch coordinates with the icons and rail.
+        railShift = free - gap - group.left - group.paddingLeft - inset / 2f
+        group.translationX = railShift
+        val aligned = RectF(gap, face.top.toFloat(), free - 2f * gap, face.bottom.toFloat())
+        if (returnFace != aligned) {
+            returnFace = aligned
+            keyboard.invalidate()
         }
     }
 
     override fun setVisible(visible: Boolean, restart: Boolean): Boolean {
         if (!visible) {
             segment.cancel()
-            owner.get()?.let(::finishGesture)
+            owner.get()?.let {
+                it.removeCallbacks(refreshCells)
+                finishGesture(it)
+                resetAlignment(it)
+            }
+        } else {
+            owner.get()?.let {
+                it.removeCallbacks(refreshCells)
+                it.post(refreshCells)
+            }
         }
         return super.setVisible(visible, restart)
     }
@@ -174,11 +226,7 @@ internal class SymbolCategories(
             }
             return result
         }
-        if (captured && action == MotionEvent.ACTION_UP && event.y < track.top - slop) {
-            segment.cancel()
-            finishGesture(group)
-            return true
-        }
+
         val selected = cells.firstOrNull { it.view.isSelected }?.id
         val touch = segment.onTouch(event, hitId) { pressedId ->
             pressedId == selected || !group.canScrollHorizontally(-1) && !group.canScrollHorizontally(1)
@@ -203,7 +251,6 @@ internal class SymbolCategories(
             }
         } else if (action == MotionEvent.ACTION_MOVE && segment.isTrackingDrag) {
             dragX = event.x
-            dragY = event.y
             if (edgeSpeed(group) == 0f) stopEdgeScroll(group)
             else if (edgeTime == 0L) {
                 segment.anchorDragToViewport()
@@ -247,7 +294,6 @@ internal class SymbolCategories(
     }
 
     private fun edgeSpeed(group: ViewGroup): Float {
-        if (dragY < track.top - slop || dragY >= group.height + slop) return 0f
         val edge = minOf(24f * density, track.width() / 4f)
         val left = dragX - track.left
         val right = track.right - dragX
@@ -371,6 +417,14 @@ internal class SymbolCategories(
         private const val SYMBOL_ICON = 0x7f090554
         private const val VISIBLE_CELLS = 6.5f
 
+        @JvmStatic fun isKeyboard(view: View) = view.javaClass.name == SYMBOL_KEYBOARD
+
+        @JvmStatic fun returnBounds(keyboard: View, id: String?): RectF? {
+            if (id != "return" || !isKeyboard(keyboard)) return null
+            val group = keyboard.findHostViewById<View>(SYMBOL_LIST) ?: return null
+            return (group.background as? SymbolCategories)?.returnFace
+        }
+
         fun matches(group: ViewGroup): Boolean = group.hostId == SYMBOL_LIST && group.javaClass.name == SYMBOL_LIST_CLASS &&
             (group.parent as? View)?.javaClass?.name == SYMBOL_KEYBOARD
 
@@ -424,4 +478,12 @@ internal class SymbolCategories(
             return { group -> getAdapter.invoke(group)?.let { notifyChanged.invoke(it) } }
         }
     }
+}
+
+/** Edge, return, rail, edge: keep three equal gaps and the return face inside its original hit box. */
+internal fun symbolFooterGap(free: Float, width: Int, hitLeft: Int, hitRight: Int, minGap: Float): Float? {
+    if (width <= 0 || hitRight <= hitLeft) return null
+    val gap = maxOf(minGap, hitLeft.toFloat(), (free - width) / 3f, (free - hitRight) / 2f)
+    if (free - 3f * gap < width * .75f || free - gap < hitRight) return null
+    return gap
 }

@@ -20,6 +20,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.animation.LinearInterpolator
 import androidx.compose.animation.core.FloatSpringSpec
+import com.itos.coui.menu.CouiMenuOpenOpacitySpring
+import com.itos.coui.menu.CouiMenuOpenScaleSpring
 import io.github.libxposed.api.XposedInterface
 import kotlin.math.PI
 import kotlin.math.max
@@ -279,15 +281,16 @@ internal class SymbolPopup(
     }
 
     private companion object {
-        // NavigationPopupMenu uses these four COUI list-popup springs.
-        val openScale = spring(.40f, .20f)
-        val openAlpha = spring(.27f, 0f)
-        val closeScale = spring(.21f, 0f)
-        val closeAlpha = spring(.23f, 0f)
+        // Reuse the public menu springs; the native overlay needs its own frame cutoff.
+        val openScale = FloatSpringSpec(CouiMenuOpenScaleSpring.dampingRatio, CouiMenuOpenScaleSpring.stiffness, .003f)
+        val openAlpha = FloatSpringSpec(CouiMenuOpenOpacitySpring.dampingRatio, CouiMenuOpenOpacitySpring.stiffness, .003f)
+        // CouiMenuMotion keeps both closing specs private in 17.0.2.
+        val closeScale = closeSpring(.21f)
+        val closeAlpha = closeSpring(.23f)
 
-        fun spring(response: Float, bounce: Float): FloatSpringSpec {
+        fun closeSpring(response: Float): FloatSpringSpec {
             val frequency = 2.0 * PI / response
-            return FloatSpringSpec(1f - bounce, (frequency * frequency).toFloat(), .003f)
+            return FloatSpringSpec(1f, (frequency * frequency).toFloat(), .003f)
         }
     }
 }

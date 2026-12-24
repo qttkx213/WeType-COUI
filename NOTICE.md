@@ -6,8 +6,10 @@
 
 ## 上游依赖
 
+- 桌面设置使用 AndroidX Activity Compose 和 Jetpack Compose，适用 Apache-2.0。 [AndroidX 源码](https://github.com/androidx/androidx) · [许可](app/src/main/resources/META-INF/notices/Apache-2.0.txt)
+
 - `io.github.libxposed:service:102.0.0` 提供 LSPosed 模块设置与远程偏好存储，适用 Apache-2.0。 [libxposed Service 源码](https://github.com/libxposed/service/tree/102.0.0) · [许可](https://github.com/libxposed/service/blob/102.0.0/LICENSE)
-- `io.github.itoseo:coui:0.0.1-alpha12` 在构建时从 Maven Central 获取。该库的原创源码适用 MPL-2.0，库内的第三方资源保留各自的权利声明。 [COUI-Kit 许可与来源](https://github.com/ItosEO/COUI-Kit/blob/v0.0.1-alpha12/NOTICE)
+- `io.github.itoseo:coui:17.0.2` 在构建时从 Maven Central 获取。该库的原创源码适用 MPL-2.0，库内的第三方资源保留各自的权利声明。 [COUI-Kit 许可与来源](https://github.com/ItosEO/COUI-Kit/blob/v17.0.2/NOTICE)
 - 分段、分页和其他绘制及动画细节参考 suqi8/coui。移植部分保留 Apache-2.0 与原署名。 [suqi8/coui 许可](https://github.com/suqi8/coui/blob/0f870e322242f25de6302e4cee6760146d014da0/LICENSE)
 - 区域模糊代码参考 MOS液态输入，保留 Apache-2.0 与原署名。 [MOS液态输入署名](https://github.com/superboyyy/mos-input-glass/blob/30cefd98fa0324073727bc7dba9288c2024c7503/NOTICE)
 - 0.4.6 的工具页转场参考 Material Components for Android 的顺序淡入淡出。

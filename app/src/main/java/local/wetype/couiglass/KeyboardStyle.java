@@ -68,12 +68,12 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     private static final int CLIPBOARD_LIST = 0x7f090558;
     private static final int PHRASE_LIST = 0x7f090559;
     private static final int SCROLL_CONTAINER_LIST = 0x7f0904af;
-    private static final int CLIPBOARD_ENTRY = 0x7f090144;
-    private static final int CLIPBOARD_FOLD_BACK = 0x7f090145;
-    private static final int CLIPBOARD_FOLD_FRONT = 0x7f090146;
+    static final int CLIPBOARD_ENTRY = 0x7f090144;
+    static final int CLIPBOARD_FOLD_BACK = 0x7f090145;
+    static final int CLIPBOARD_FOLD_FRONT = 0x7f090146;
     static final int CLIPBOARD_KEYWORDS = 0x7f090148;
-    private static final int CLIPBOARD_TEXT = 0x7f09013b;
-    private static final int CLIPBOARD_ACTION_SCROLL = 0x7f09014a;
+    static final int CLIPBOARD_TEXT = 0x7f09013b;
+    static final int CLIPBOARD_ACTION_SCROLL = 0x7f09014a;
     private static final int PHRASE_ENTRY = 0x7f09019e;
     private static final int PHRASE_TEXT = 0x7f090192;
     private static final int PHRASE_ACTION_SCROLL = 0x7f0901a0;
@@ -98,6 +98,9 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     private final KeySurface material;
     private final IconButtonMotion motion = new IconButtonMotion();
     private final ClipboardPreviewControls clipboardPreview = new ClipboardPreviewControls(this);
+    private final ClipboardRows clipboardRows = new ClipboardRows(this);
+    private final Map<View, Boolean> actionClips = new WeakHashMap<>();
+    private final CandidatePinyinLayout candidatePinyin = new CandidatePinyinLayout();
     private final KeyboardLayers layers = new KeyboardLayers(this);
     private final PageMotion pages = new PageMotion(this);
     private final ListEdgeFade clipboardEdges = new ListEdgeFade();
@@ -206,7 +209,7 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     }
 
     void bind(View input) {
-        if (input == root) return;
+        if (input == root || layers.keepFloatingRoot(input)) return;
         unbind();
         root = input;
         motion.setRoot(input);
@@ -279,29 +282,52 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     }
 
     private boolean syncLayout() {
+        boolean pinyinLayoutChanged = false;
         if (layoutDirty || backgroundChanged() || rootReady && ToolbarPager.needsCardRepair(this, root)
                 || overlayPanel != null && (!visible(overlayPanel) || coveredViewChanged())) {
             layoutDirty = false;
-            reconcile();
+            pinyinLayoutChanged = reconcile();
         }
         readToolbarSlot();
         if (overlayVisible(CLIPBOARD_PANEL)) {
             styleClipboardRows(CLIPBOARD_LIST, CLIPBOARD_ENTRY, CLIPBOARD_TEXT);
             styleClipboardRows(PHRASE_LIST, PHRASE_ENTRY, PHRASE_TEXT);
-        }
+        } else clipboardRows.clear();
         if (rootReady) {
             syncToolbarEditor();
             KeyboardControls.syncNumericTray(this, root);
             layers.syncCandidateGrid();
         }
         boolean previewLayoutChanged = rootReady && clipboardPreview.sync(find(root, CANDIDATE_NORMAL_CONTAINER));
-        return !updateCandidateLayout() && !previewLayoutChanged;
+        return !updateCandidateLayout() && !previewLayoutChanged && !pinyinLayoutChanged;
+    }
+
+    Object dispatchClipboardRow(XposedInterface.Chain chain, HorizontalScrollView row, MotionEvent event) throws Throwable {
+        if (!shown || !overlayVisible(CLIPBOARD_PANEL) || !draws(row)) return chain.proceed();
+        Object handled = clipboardRows.dispatch(chain, row, event);
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_CANCEL) {
+            motion.releaseUnder(row);
+        } else if (action == MotionEvent.ACTION_DOWN && Boolean.TRUE.equals(handled) && row.getScrollX() == 0) {
+            View card = find(row, CLIPBOARD_ENTRY);
+            if (card != null && card.getBackground() instanceof GroupCard && !clipboardRows.onHiddenButton(row)) {
+                motion.down(root, card, new Rect(0, 0, card.getWidth(), card.getHeight()), event, 0);
+            }
+        }
+        return handled;
+    }
+
+    boolean settleClipboardRow(HorizontalScrollView row, int target) {
+        return shown && overlayVisible(CLIPBOARD_PANEL) && draws(row) && clipboardRows.settleHost(row, target);
     }
 
     private void styleClipboardRows(int listId, int cardId, int textId) {
         View container = find(overlayPanel, listId);
         if (container == null || !container.isShown()
-                || !(find(container, SCROLL_CONTAINER_LIST) instanceof ViewGroup list)) return;
+                || !(find(container, SCROLL_CONTAINER_LIST) instanceof ViewGroup list)) {
+            if (listId == CLIPBOARD_LIST) clipboardRows.clear();
+            return;
+        }
         boolean clipboard = listId == CLIPBOARD_LIST;
         int actionsId = clipboard ? CLIPBOARD_ACTION_SCROLL : PHRASE_ACTION_SCROLL;
         // RecyclerView can bind and attach new rows during scroll without a global layout pass.
@@ -310,6 +336,11 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
             View card = find(row, cardId);
             if (card != null) styleClipboardEntry(card, card.getBackground(), textId);
             if (find(row, actionsId) instanceof HorizontalScrollView actions) {
+                if (clipboard) clipboardRows.sync(actions);
+                if (clipboard && actions.getScrollX() > 0
+                        && find(actions, ClipboardRows.ACTIONS) instanceof ViewGroup menu) {
+                    for (int i = 0; i < menu.getChildCount(); i++) styleClipboardAction(menu.getChildAt(i));
+                }
                 int towardsStart = actions.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? 1 : -1;
                 if (actions.canScrollHorizontally(towardsStart)) setHorizontalScrollFade(actions, 16);
                 else if (actions.isHorizontalFadingEdgeEnabled()) {
@@ -319,6 +350,21 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
             }
             if (clipboard) styleClipboardStack(row, card);
         }
+    }
+
+    private void styleClipboardAction(View button) {
+        Drawable original = button.getBackground();
+        if (button.getVisibility() != View.VISIBLE || !button.isClickable() || original == null
+                || KeyboardBackdrop.isBlurDrawable(original)) return;
+        // ImeRadiusLinearLayout clips the resting RenderNode to a capsule, even with a new background.
+        // Its own skin/size callbacks may re-enable that outline after a row is rebound.
+        if (button.getClipToOutline()) {
+            actionClips.put(button, true);
+            button.setClipToOutline(false);
+        }
+        if (original instanceof ButtonBackground) return;
+        // Only lift fully exposed actions, never clamp a closing menu back onto the screen.
+        replace(button, original, new ButtonBackground(this, button, original, false), false);
     }
 
     private void styleClipboardStack(View row, View card) {
@@ -642,6 +688,7 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     }
 
     private void stopWatching() {
+        if (backdrop != null) backdrop.restoreNoteNavTint();
         if (observer != null && observer.isAlive()) {
             observer.removeOnGlobalLayoutListener(this);
             observer.removeOnPreDrawListener(this);
@@ -652,7 +699,9 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
         layers.clear();
         pages.clear();
         restoreCandidateButton();
+        candidatePinyin.clear();
         clipboardPreview.clear();
+        clipboardRows.clear();
         if (listenerRegistered) {
             windowManager.removeCrossWindowBlurEnabledListener(blurListener);
             listenerRegistered = false;
@@ -667,6 +716,8 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
         backdrop = null;
         for (Map.Entry<View, AppliedBackground> entry : changed.entrySet()) reset(entry.getKey(), entry.getValue());
         changed.clear();
+        for (View action : actionClips.keySet()) action.setClipToOutline(true);
+        actionClips.clear();
         restoreLogo();
         restoreEditorCheck();
         overlayPanel = null;
@@ -675,7 +726,7 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     }
 
     boolean canKeepEditorBackdrop() {
-        return systemBlur && root != null && root.isHardwareAccelerated() && !isFloating(root, 0);
+        return systemBlur && !layers.hasFloatingRoot() && root != null && root.isHardwareAccelerated() && !isFloating(root, 0);
     }
 
     private void systemBlurChanged(boolean enabled) {
@@ -685,17 +736,20 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
         refresh();
     }
 
-    private void reconcile() {
-        if (!shown || root == null || !root.isAttachedToWindow()) return;
+    private boolean reconcile() {
+        if (!shown || root == null || !root.isAttachedToWindow()) return false;
         boolean wasDark = dark;
         dark = isDark();
         boolean hadStyle = rootReady;
         boolean ownsPanel = false;
-        if (!isFloating(root, 0) && service.getWindow() != null) {
+        if (layers.hasFloatingRoot()) {
+            if (backdrop == null) backdrop = new KeyboardBackdrop(null, root);
+            ownsPanel = backdrop.apply(dark, systemBlur, null);
+        } else if (!isFloating(root, 0) && service.getWindow() != null) {
             Window window = service.getWindow().getWindow();
             if (window != null) {
                 if (backdrop == null) backdrop = new KeyboardBackdrop(window, root);
-                ownsPanel = backdrop.apply(dark, systemBlur);
+                ownsPanel = backdrop.apply(dark, systemBlur, service.getCurrentInputEditorInfo());
             }
         }
         if (!ownsPanel) {
@@ -713,6 +767,7 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
         }
         if (!hadStyle || wasDark != dark) invalidateTree(root);
         scan(root, Zone.KEYBOARD, ownsPanel, 0);
+        return candidatePinyin.sync(ownsPanel ? find(root, MAIN_CANDIDATE_BAR) : null);
     }
 
     boolean visible(View target) {
@@ -866,6 +921,9 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
                 }
             } else if (clipboardEntry) {
                 styleClipboardEntry(view, original, id == CLIPBOARD_ENTRY ? CLIPBOARD_TEXT : PHRASE_TEXT);
+            } else if (zone == Zone.CLIPBOARD && view.getParent() instanceof View parent
+                    && hostId(parent) == ClipboardRows.ACTIONS) {
+                styleClipboardAction(view);
             } else if (id == CHOOSER_CARD && (inChooser(view) || inToolbarEditor(view))) {
                 // Separated option cards replace the single connected plate.
                 if (original != null && !isTransparentPlate(original)) {

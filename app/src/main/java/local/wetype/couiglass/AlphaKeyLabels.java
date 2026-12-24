@@ -85,7 +85,7 @@ final class AlphaKeyLabels {
         Object text = chain.proceed();
         Label label = drawing.get();
         if (label == null || label.key() != chain.getThisObject()) return text;
-        return display((String) text, label.letter(), label.mode(), label.manual());
+        return display((String) text, label.letter(), label.mode(), label.manual(), module.letterCase());
     }
 
     private static <T> Object scoped(ThreadLocal<T> scope, T value, XposedInterface.Chain chain) throws Throwable {
@@ -115,10 +115,16 @@ final class AlphaKeyLabels {
     }
 
     static String display(String text, char letter, int mode, boolean manual) {
+        return display(text, letter, mode, manual, KeyboardSettings.FOLLOW_SHIFT);
+    }
+
+    static String display(String text, char letter, int mode, boolean manual, int preference) {
         if (letter == 0 || text == null || text.length() != 1) return text;
         char original = text.charAt(0);
         char upper = Character.toUpperCase(letter);
         if (original != letter && original != upper) return text;
+        if (preference == KeyboardSettings.UPPER) return original == upper ? text : String.valueOf(upper);
+        if (preference == KeyboardSettings.LOWER) return original == letter ? text : String.valueOf(letter);
         char glyph = switch (mode) {
             case 1, 5 -> letter; // Lowercase and the pinyin apostrophe key state.
             case SHIFT_ONCE -> manual ? upper : letter;

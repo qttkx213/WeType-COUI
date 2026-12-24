@@ -10,7 +10,6 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.TextView
-import kotlin.math.abs
 
 /** The stock filter owns visibility, selection, glyphs and click handling. */
 internal class CandidateStrokes(private val style: KeyboardStyle, val view: ViewGroup) {
@@ -114,11 +113,13 @@ internal class CandidateStrokes(private val style: KeyboardStyle, val view: View
             }
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
                 if (!horizontalLocked) {
-                    val horizontal = abs(event.x - downX)
-                    val vertical = abs(event.y - downY)
-                    horizontalLocked = horizontal > slop && vertical <= 1.5f * horizontal
+                    when (segmentDragAxis(event.x - downX, event.y - downY, slop)) {
+                        SegmentDragAxis.HORIZONTAL -> horizontalLocked = true
+                        SegmentDragAxis.VERTICAL -> slide.cancel()
+                        SegmentDragAxis.PENDING -> Unit
+                    }
                 }
-                if (!insideRow(event.x, event.y, horizontalLocked)) slide.cancel()
+                if (!allowsTouch(event.x, event.y)) slide.cancel()
             }
         }
         val active = popup
@@ -151,24 +152,26 @@ internal class CandidateStrokes(private val style: KeyboardStyle, val view: View
     private fun offsetX() = (options?.x ?: 0f) - view.scrollX
     private fun offsetY() = (options?.y ?: 0f) - view.scrollY
 
-    private fun insideRow(x: Float, y: Float, allowDownwardDrift: Boolean = false): Boolean {
+    private fun allowsTouch(x: Float, y: Float): Boolean {
         val row = options ?: return false
         if (!view.isEnabled || !row.isEnabled || !row.isShown) return false
+        // Match clipboard tabs: after horizontal lock, the dividers alone choose the stroke.
+        if (horizontalLocked) return true
         val localX = x - offsetX()
         val localY = y - offsetY()
         return localX >= strokeBounds.left && localX < strokeBounds.right &&
-            localY >= strokeBounds.top - slop && (allowDownwardDrift || localY < strokeBounds.bottom + slop)
+            localY >= strokeBounds.top - slop && localY < strokeBounds.bottom + slop
     }
 
     private fun hitButton(x: Float, y: Float): View? {
-        if (!insideRow(x, y)) return null
+        if (!allowsTouch(x, y)) return null
         val localX = x - offsetX()
         val localY = y - offsetY()
         return slots.firstOrNull { it.bounds.contains(localX, localY) && it.button.canClick() }?.button
     }
 
     private fun slideAt(x: Float, y: Float): View? {
-        if (!insideRow(x, y, horizontalLocked)) return null
+        if (!allowsTouch(x, y)) return null
         val localX = x - offsetX()
         // Give each side of a native divider to its adjacent stroke during a captured slide.
         val index = slots.indices.firstOrNull { it == slots.lastIndex || localX < divider(it) } ?: return null

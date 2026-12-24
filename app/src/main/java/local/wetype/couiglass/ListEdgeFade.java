@@ -38,9 +38,11 @@ final class ListEdgeFade {
         int start = padded ? (horizontal ? list.getPaddingLeft() : list.getPaddingTop()) : 0;
         int end = horizontal ? list.getWidth() - (padded ? list.getPaddingRight() : 0)
                 : list.getHeight() - (padded ? list.getPaddingBottom() : 0);
-        if (list.getLocalVisibleRect(visible)) {
-            start = Math.max(start, horizontal ? visible.left : visible.top);
-            end = Math.min(end, horizontal ? visible.right : visible.bottom);
+        // The keyword list is cached inside a sliding row. Never bake the outer scroll's
+        // temporary left clip into its display list; the row already clips that edge.
+        if (!horizontal && list.getLocalVisibleRect(visible)) {
+            start = Math.max(start, visible.top);
+            end = Math.min(end, visible.bottom);
         }
         setViewport(start, end);
     }

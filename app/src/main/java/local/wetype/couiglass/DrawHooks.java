@@ -255,6 +255,10 @@ final class DrawHooks {
             String id = (String) keyId.invoke(keyData.invoke(key));
             RectF aligned = KeyboardControls.emojiActionBounds(view, id);
             if (aligned != null) return aligned;
+        } else if (SymbolCategories.isKeyboard(view)) {
+            String id = (String) keyId.invoke(keyData.invoke(key));
+            RectF aligned = SymbolCategories.returnBounds(view, id);
+            if (aligned != null) return aligned;
         }
         keyFace.set(rect.left, rect.top, rect.right, bottom);
         if ((KEYS + "HandWriteKeyboard").equals(view.getClass().getName())

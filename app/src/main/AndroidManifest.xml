@@ -1,14 +1,21 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <permission android:name="${applicationId}.permission.CONTROL_KEYBOARD" android:protectionLevel="signature" />
+    <uses-permission android:name="${applicationId}.permission.CONTROL_KEYBOARD" />
+    <queries>
+        <package android:name="com.tencent.wetype" />
+    </queries>
     <application
+        android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:description="@string/module_description"
         android:label="@string/module_name">
         <activity
             android:name=".ModuleSettings"
             android:exported="true"
-            android:theme="@android:style/Theme.DeviceDefault.DayNight">
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
             </intent-filter>
         </activity>
