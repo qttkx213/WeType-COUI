@@ -24,6 +24,14 @@ final class DrawHooks {
     private static final String HANDWRITING_T26 = KEYS + "S28HandwriteT26Keyboard";
     private final WeTypeModule module;
     private final RectF keyFace = new RectF();
+    // In 60201 the host paints a face and then prepares the main and hint paints
+    // for the same key. Reuse only that draw's answer, never a recycled key's ID.
+    private static final class InkPass {
+        Object drawer;
+        Object key;
+        KeyAppearance option;
+    }
+    private final ThreadLocal<InkPass> drawing = ThreadLocal.withInitial(InkPass::new);
     private final Method owner;
     private final Method bounds;
     private final Method shifted;
@@ -31,6 +39,7 @@ final class DrawHooks {
     private final Method fill;
     private final Method keyData;
     private final Method keyId;
+    private final Method currentId;
     private final Method pressedState;
     private final Method releasing;
     private final Method releaseAlpha;
@@ -70,6 +79,13 @@ final class DrawHooks {
         Class<?> data = Class.forName(KEYS + "bean.KeyData", false, loader);
         keyData = method(button, "O", data);
         keyId = method(data, "getId", String.class);
+        Method dynamicId = null;
+        try {
+            dynamicId = method(button, "K", String.class);
+        } catch (ReflectiveOperationException ignored) {
+            // Older keyboards expose only the ID of the original layout.
+        }
+        currentId = dynamicId;
         pressedState = method(button, "c0", String.class);
         releasing = method(button, "n0", boolean.class);
         releaseAlpha = method(button, "D", int.class);
@@ -85,6 +101,36 @@ final class DrawHooks {
         module.intercept(drawFace, this::drawFace);
         module.intercept(drawRelease, this::drawRelease);
         module.intercept(drawKey, this::drawKey);
+        // Replace only the glyph pass. KeyData and the native event mapping stay intact.
+        for (String type : new String[]{"e", "i", "f"}) {
+            module.installFeature("Key content " + type, () -> {
+                Class<?> drawer = Class.forName(KEYS + "drawmethod." + type, false, loader);
+                module.intercept(method(drawer, "b", void.class, Canvas.class, button), this::drawLabel);
+            });
+        }
+        // 60201: punctuation, images, language switch and voice each have their own ink pass.
+        for (String type : new String[]{"b", "g", "l"}) {
+            module.installFeature("Key artwork " + type, () -> {
+                Class<?> drawer = Class.forName(KEYS + "drawmethod." + type, false, loader);
+                boolean image = type.equals("g");
+                module.intercept(method(drawer, "b", void.class, Canvas.class, button),
+                        chain -> drawArtwork(chain, image));
+            });
+        }
+        // k.b delegates to g.b. Hooking both scales and tints the language switch twice.
+        module.installFeature("Language switch artwork", () -> module.deoptimize(method(
+                Class.forName(KEYS + "drawmethod.k", false, loader), "b", void.class, Canvas.class, button)));
+        module.installFeature("Key lettering", () -> {
+            Class<?> hints = Class.forName(KEYS + "drawmethod.e", false, loader);
+            Class<?> normal = Class.forName(KEYS + "drawmethod.i", false, loader);
+            customizePaint(method(hints, "j", void.class, button, boolean.class), field(hints, "i", Paint.class));
+            customizePaint(method(hints, "i", void.class, button), field(hints, "j", Paint.class));
+            customizePaint(method(normal, "i", void.class, button, boolean.class), field(normal, "i", Paint.class));
+        });
+        module.installFeature("Handwriting key lettering", () -> {
+            Class<?> pen = Class.forName(KEYS + "drawmethod.f", false, loader);
+            customizePaint(method(pen, "j", void.class, button, boolean.class), field(pen, "j", Paint.class));
+        });
         module.intercept(touchEvent, this::dispatchTouch);
         if (keyLookup != null) {
             module.installFeature("Key drag tracking", () -> {
@@ -100,6 +146,105 @@ final class DrawHooks {
             module.deoptimize(drawKey);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             module.warn("Using original symbol bottom row", error);
+        }
+    }
+
+    // Face, motion, release and symbol passes already checked that the owner belongs to the IME.
+    private KeyAppearance appearance(KeyboardStyle style, View view, Object key) throws ReflectiveOperationException {
+        return appearance(style, view, key, null);
+    }
+
+    private KeyAppearance appearance(KeyboardStyle style, View view, Object key, Boolean text) throws ReflectiveOperationException {
+        if (!style.hasCustomKeys()) return KeyAppearance.DEFAULT;
+        // The number pad can swap Back and Symbols after loading its JSON.
+        String name = view.getClass().getName();
+        String raw = currentId != null && name.equals(KEYS + "S4NumberKeyboard")
+                ? (String) currentId.invoke(key) : (String) keyId.invoke(keyData.invoke(key));
+        String id = BoardAppearance.keyId(name, raw);
+        if (id == null) return style.appearance().getTones() == null ? KeyAppearance.DEFAULT
+                : style.appearance().drawingKey("auxiliary");
+        KeyAppearance option = style.appearance().drawingKey(id);
+        return text != null && BoardPages.switchesContent(id) ? option.forChild(text) : option;
+    }
+
+    private KeyAppearance ink(KeyboardStyle style, Object drawer, Object key) throws ReflectiveOperationException {
+        InkPass pass = drawing.get();
+        if (pass.drawer == drawer && pass.key == key && pass.option != null) return pass.option;
+        View view = (View) owner.invoke(drawer);
+        return style.draws(view) ? appearance(style, view, key) : KeyAppearance.DEFAULT;
+    }
+
+    // The host initializes size and color anew for each key. Scale the paints separately to
+    // keep the hint at the top of its key and let WeType calculate the baseline and font metrics.
+    private void customizePaint(Method prepare, Field field) {
+        module.intercept(prepare, chain -> {
+            Object result = chain.proceed();
+            KeyboardStyle style = module.style();
+            if (style != null && style.hasCustomInk()) {
+                Object drawer = chain.getThisObject();
+                KeyAppearance option = ink(style, drawer, chain.getArg(0));
+                if (KeyDrawing.changesPaint(option)) {
+                    Paint paint = (Paint) field.get(drawer);
+                    applyInk(paint, option);
+                }
+            }
+            return result;
+        });
+    }
+
+    private static void applyInk(Paint paint, KeyAppearance option) {
+        if (option.getTextSize() != 100) paint.setTextSize(paint.getTextSize() * option.getTextSize() / 100f);
+        if (option.getInk().getEnabled() || option.getTextAlpha() != 100) {
+            int before = paint.getColor();
+            int after = option.inkColor(before);
+            if (before != after) paint.setColor(after);
+        }
+    }
+
+    private Object drawLabel(XposedInterface.Chain chain) throws Throwable {
+        KeyboardStyle style = module.style();
+        if (style == null || (!style.appearance().getChangesContent() && !style.appearance().getMovesInk()))
+            return chain.proceed();
+        InkPass pass = drawing.get();
+        if (pass.drawer == chain.getThisObject() && pass.key == chain.getArg(1) && pass.option != null
+                && !pass.option.getCustomContent() && !pass.option.getGeometry().getMovesInk()) return chain.proceed();
+        return drawInk(chain, style, true, false);
+    }
+
+    private Object drawArtwork(XposedInterface.Chain chain, boolean image) throws Throwable {
+        KeyboardStyle style = module.style();
+        if (style == null || (!image && !style.hasCustomInk())) return chain.proceed();
+        return drawInk(chain, style, false, image);
+    }
+
+    private Object drawInk(XposedInterface.Chain chain, KeyboardStyle style, boolean text, boolean image)
+            throws Throwable {
+        View view = (View) owner.invoke(chain.getThisObject());
+        boolean align = image && (EMOJI_KEYBOARD.equals(view.getClass().getName()) || SymbolCategories.isKeyboard(view));
+        if ((!align && !style.hasCustomInk()) || !style.draws(view)) return chain.proceed();
+        Object key = chain.getArg(1);
+        KeyAppearance option = appearance(style, view, key, text);
+        // The native text preparers already applied tint, size and opacity to each paint.
+        boolean tint = !text && option.getChangesInk();
+        if (!align && !tint && !option.getCustomContent() && !option.getGeometry().getMovesInk()) return chain.proceed();
+        Rect r = (Rect) bounds.invoke(key);
+        if (r == null || r.isEmpty()) return chain.proceed();
+        Canvas canvas = (Canvas) chain.getArg(0);
+        int saved = canvas.getSaveCount();
+        try {
+            if (align || option.getGeometry().getMovesInk()) {
+                // Apply the same relocation to host icons and user replacements.
+                RectF face = keyFace(view, key, r);
+                canvas.save();
+                if (align) canvas.translate(face.centerX() - r.exactCenterX(), face.centerY() - r.exactCenterY());
+                KeyDrawing.moveInk(canvas, option, face.width(), face.height());
+            }
+            if (option.getCustomContent() && KeyContent.draw(canvas, option, r.left, r.top, r.right, r.bottom,
+                    CouiPalette.darkKey(style.dark(), visibleFill(view, key)))) return null;
+            if (tint) KeyDrawing.beginInk(canvas, option, r.left, r.top, r.right, r.bottom);
+            return chain.proceed();
+        } finally {
+            canvas.restoreToCount(saved);
         }
     }
 
@@ -146,16 +291,34 @@ final class DrawHooks {
         KeyboardStyle style = module.style();
         if (style == null) return chain.proceed();
         Object key = chain.getArg(1);
+        if (!style.hasCustomInk()) return drawWithMotion(chain, style, key);
+        InkPass pass = drawing.get();
+        // Nested draws of a different key fall back to the host lookup.
+        if (pass.key != null) return drawWithMotion(chain, style, key);
+        pass.drawer = chain.getThisObject();
+        pass.key = key;
+        try {
+            return drawWithMotion(chain, style, key);
+        } finally {
+            pass.drawer = pass.key = null;
+            pass.option = null;
+        }
+    }
+
+    private Object drawWithMotion(XposedInterface.Chain chain, KeyboardStyle style, Object key) throws Throwable {
         IconButtonMotion.Press motion = style.motion().sample(key);
         if (motion == null) return chain.proceed();
         Rect rect = (Rect) bounds.invoke(key);
         View view = (View) owner.invoke(chain.getThisObject());
         if (rect == null || !style.draws(view)) return chain.proceed();
         RectF face = keyFace(view, key, rect);
+        KeyAppearance option = appearance(style, view, key);
+        KeyDrawing.resize(face, option);
         Canvas canvas = (Canvas) chain.getArg(0);
         float density = view.getResources().getDisplayMetrics().density;
         if (motion.overflows() && style.layers().lift(view, key, face,
-                KeySurface.radius(face.width(), face.height(), density), motion, chain)) return null;
+                KeySurface.radius(face.width(), face.height(), density, option), motion, chain,
+                false, KeySurface.weight(option))) return null;
         int saved = canvas.save();
         try {
             motion.transform(canvas, face.centerX(), face.centerY());
@@ -169,10 +332,11 @@ final class DrawHooks {
         KeyboardStyle style = module.style();
         if (style == null || faceFailed) return chain.proceed();
         try {
-            View view = (View) owner.invoke(chain.getThisObject());
+            Object drawer = chain.getThisObject();
+            View view = (View) owner.invoke(drawer);
             Object key = chain.getArg(1);
             if (style.draws(view) && drawKeyMaterial(style, view, key, (Rect) bounds.invoke(key),
-                    (Canvas) chain.getArg(0))) {
+                    (Canvas) chain.getArg(0), drawer)) {
                 if (!drewHardwareKey) {
                     drewHardwareKey = true;
                     module.trace("Self-drawn key material applied");
@@ -186,15 +350,21 @@ final class DrawHooks {
         return chain.proceed();
     }
 
-    private boolean drawKeyMaterial(KeyboardStyle style, View view, Object key, Rect rect, Canvas canvas)
+    private boolean drawKeyMaterial(KeyboardStyle style, View view, Object key, Rect rect, Canvas canvas, Object drawer)
             throws ReflectiveOperationException {
         int color = visibleFill(view, key);
         if (rect == null || Color.alpha(color) == 0) return false;
         RectF face = keyFace(view, key, rect);
+        KeyAppearance option = appearance(style, view, key);
+        if (style.hasCustomInk()) {
+            InkPass pass = drawing.get();
+            if (pass.key == key && pass.drawer == drawer) pass.option = option;
+        }
+        KeyDrawing.resize(face, option);
         float density = view.getResources().getDisplayMetrics().density;
         boolean pressed = !handwritingDecoration(view, key) && "press".equals(pressedState.invoke(key));
-        return style.material().draw(canvas, face.left, face.top, face.right, face.bottom, density,
-                Color.alpha(color), pressed, CouiPalette.darkKey(style.dark(), color), style.motion().sample(key));
+        return style.material().at(view).draw(canvas, face.left, face.top, face.right, face.bottom, density,
+                Color.alpha(color), pressed, CouiPalette.darkKey(style.dark(), color), style.motion().sample(key), option);
     }
 
     private Object drawRelease(XposedInterface.Chain chain) throws Throwable {
@@ -215,8 +385,11 @@ final class DrawHooks {
                                 (int) releaseAlpha.invoke(key)) * (Color.alpha(fillColor) / 255f));
                         int mask = (alpha << 24) | (CouiPalette.pressMask(dark) & 0xFFFFFF);
                         RectF face = keyFace(view, key, rect);
+                        KeyAppearance option = appearance(style, view, key);
+                        KeyDrawing.resize(face, option);
+                        if (option.getOpacity() != null) mask = CouiPalette.fade(mask, Color.alpha(option.faceColor(dark)));
                         style.material().drawRelease((Canvas) chain.getArg(0), face.left, face.top, face.right,
-                                face.bottom, view.getResources().getDisplayMetrics().density, mask);
+                                face.bottom, view.getResources().getDisplayMetrics().density, mask, option);
                         return null;
                     }
                 }
@@ -251,14 +424,22 @@ final class DrawHooks {
 
     private RectF keyFace(View view, Object key, Rect rect) throws ReflectiveOperationException {
         float bottom = shifted != null && (boolean) shifted.invoke(view) ? rect.bottom - (float) shadowHeight.invoke(key) : rect.bottom;
+        // The segment controls own and reuse their bounds. Never resize their cached
+        // rectangles in place when the key is subsequently pressed or redrawn.
         if (EMOJI_KEYBOARD.equals(view.getClass().getName())) {
             String id = (String) keyId.invoke(keyData.invoke(key));
             RectF aligned = KeyboardControls.emojiActionBounds(view, id);
-            if (aligned != null) return aligned;
+            if (aligned != null) {
+                keyFace.set(aligned);
+                return keyFace;
+            }
         } else if (SymbolCategories.isKeyboard(view)) {
             String id = (String) keyId.invoke(keyData.invoke(key));
             RectF aligned = SymbolCategories.returnBounds(view, id);
-            if (aligned != null) return aligned;
+            if (aligned != null) {
+                keyFace.set(aligned);
+                return keyFace;
+            }
         }
         keyFace.set(rect.left, rect.top, rect.right, bottom);
         if ((KEYS + "HandWriteKeyboard").equals(view.getClass().getName())
@@ -278,6 +459,14 @@ final class DrawHooks {
         Method color = method(cell, "k", int.class);
         Method highlightBounds = method(cell, "z", Rect.class, Rect.class);
         Method highlight = method(cell, "i", void.class, Context.class, Canvas.class, Rect.class);
+        Method reference = method(cell, "q", int.class);
+        Method host = method(cell, "x", View.class);
+        // 60201 uses the same painter for selected, pressed and auxiliary candidates.
+        // Keep their normal press feedback when the selected state cannot be identified.
+        Field selected;
+        try { selected = field(cell, "w", boolean.class); }
+        catch (ReflectiveOperationException ignored) { selected = null; }
+        final Field selectedState = selected;
         module.intercept(highlight, chain -> {
             KeyboardStyle style = module.style();
             if (style == null || style.animationRoot() == null) return chain.proceed();
@@ -287,10 +476,11 @@ final class DrawHooks {
             if (rect == null || rect.isEmpty()) return chain.proceed();
             Context context = (Context) chain.getArg(0);
             float density = context.getResources().getDisplayMetrics().density;
-            float radius = Math.min(rect.width(), rect.height()) / 2f;
-            boolean dark = style.dark();
-            return style.material().draw((Canvas) chain.getArg(1), rect.left, rect.top, rect.right, rect.bottom,
-                    density, radius, CouiGlass.chip(dark), 255, false, dark, null) ? null : chain.proceed();
+            KeyAppearance option = style.appearance().getCandidates();
+            if (option != null && (selectedState == null || !selectedState.getBoolean(item) ||
+                    HostResources.referenceId((int) reference.invoke(item)) != 0x7f0900f3)) option = null;
+            return style.material().at((View) host.invoke(item)).drawCandidate((Canvas) chain.getArg(1), rect.left, rect.top, rect.right, rect.bottom,
+                    density, style.dark(), option) ? null : chain.proceed();
         });
     }
 
@@ -343,21 +533,39 @@ final class DrawHooks {
             if (alpha == 0) return true;
             Rect rect = (Rect) bounds.invoke(key);
             if (rect == null || rect.isEmpty()) return false;
+            KeyAppearance option = appearance(style, view, key);
             String text = null;
             Paint label = null;
             if ((boolean) contentVisible.invoke(key)) {
                 prepareText.invoke(drawer, key, upperCase.invoke(view));
                 text = (String) mainText.invoke(key);
                 label = (Paint) textPaint.get(drawer);
+                if (style.hasCustomInk()) applyInk(label, option);
             }
 
-            int saved = alpha == 255 ? canvas.save()
-                    : canvas.saveLayerAlpha(rect.left, rect.top, rect.right, rect.bottom, alpha);
+            int saved;
+            if (alpha == 255) saved = canvas.save();
+            else if (!option.getGeometry().getEnabled())
+                saved = canvas.saveLayerAlpha(rect.left, rect.top, rect.right, rect.bottom, alpha);
+            else {
+                RectF face = keyFace(view, key, rect);
+                float x = option.getGeometry().shiftX(face.width(), option.getSize());
+                float y = option.getGeometry().shiftY(face.height(), option.getSize());
+                KeyDrawing.resize(face, option);
+                face.union(rect.left + x, rect.top + y, rect.right + x, rect.bottom + y);
+                saved = canvas.saveLayerAlpha(face, alpha);
+            }
             try {
-                if (!drawKeyMaterial(style, view, key, rect, canvas)) return false;
+                if (!drawKeyMaterial(style, view, key, rect, canvas, drawer)) return false;
                 if (text != null && label != null) {
                     // Keep the original bitmap's label baseline and clipping in canvas coordinates.
+                    if (option.getGeometry().getMovesInk()) {
+                        RectF face = keyFace(view, key, rect);
+                        KeyDrawing.moveInk(canvas, option, face.width(), face.height());
+                    }
                     canvas.clipRect(rect);
+                    if (option.getCustomContent() && KeyContent.draw(canvas, option,
+                            rect.left, rect.top, rect.right, rect.bottom, style.dark())) return true;
                     Paint.FontMetrics metrics = label.getFontMetrics();
                     canvas.drawText(text, rect.exactCenterX(),
                             rect.exactCenterY() + metrics.leading - (metrics.ascent + metrics.descent) / 2f, label);

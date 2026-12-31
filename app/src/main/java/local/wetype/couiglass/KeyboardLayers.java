@@ -25,11 +25,15 @@ final class KeyboardLayers {
     private final KeyboardStyle style;
     private final RenderNode keyboard = new RenderNode("WeType keyboard content");
     private final CouiBackdropBlur blurred = new CouiBackdropBlur();
+    private final RenderNode behindPopup = new RenderNode("WeType keyboard with lifted keys");
+    private final CouiBackdropBlur popupBlur = new CouiBackdropBlur();
+    private final Path popupMask = new Path();
     private final CandidateGridBackdrop candidateGrid = new CandidateGridBackdrop();
     private final ExpandedCandidates expandedCandidates;
     private final Map<Object, LiftedKey> lifted = new IdentityHashMap<>();
     private final List<LiftedKey> foreground = new ArrayList<>();
     private final Path blurMask = new Path();
+    private final Path pictureMask = new Path();
     private final Path facePath = new Path();
     private final Path previewClip = new Path();
     private final ListEdgeFade previewFade = new ListEdgeFade(true);
@@ -47,6 +51,7 @@ final class KeyboardLayers {
         this.style = style;
         expandedCandidates = new ExpandedCandidates(style);
         keyboard.setClipToBounds(false);
+        behindPopup.setClipToBounds(false);
     }
 
     void bind(View view) {
@@ -121,10 +126,12 @@ final class KeyboardLayers {
     ExpandedCandidates expandedCandidates() { return expandedCandidates; }
     CandidateGridBackdrop candidateGrid() { return candidateGrid; }
 
-    void openPopup(View view, View body, Rect sourceKey) {
+    void openPopup(View view, View body, Rect sourceKey, boolean bubble) {
         if (root == null || !root.isHardwareAccelerated() || !(view.getParent() instanceof ViewGroup)) return;
-        if (popup != null) popup.dispose();
-        popup = new SymbolPopup(root, view, body, sourceKey);
+        SymbolPopup previous = popup;
+        if (previous != null) previous.dispose();
+        popup = new SymbolPopup(root, view, body, sourceKey, bubble);
+        if (bubble && previous != null) popup.resumeBubble(previous);
         if (view.getVisibility() == View.VISIBLE) popup.open();
     }
 
@@ -140,16 +147,30 @@ final class KeyboardLayers {
     void popupVisibilityChanging(View view, int visibility) {
         if (popup == null || popup.getView() != view || popup.getClosing() || view.getVisibility() == visibility) return;
         if (visibility == View.VISIBLE) popup.open();
-        else if (view.getVisibility() == View.VISIBLE) closePopup(view);
+        else if (view.getVisibility() == View.VISIBLE) {
+            // w$y temporarily sets the SAME preview GONE when the finger slides down.
+            // Keep owning its drawable until u.t unmounts it so a second upward swipe
+            // cannot expose the host outline and stem through the glass.
+            if (popup.getBubble()) popup.close(null);
+            else closePopup(view);
+        }
     }
 
-    private SymbolPopup popupFor(View view) {
+    SymbolPopup popupFor(View view) {
         if (popup != null && popup.getView() == view) return popup;
         SymbolPopup stroke = expandedCandidates.strokePopup();
         return stroke != null && stroke.getView() == view ? stroke : null;
     }
 
     boolean ownsPopup(View view) { return popupFor(view) != null; }
+
+    SymbolPopup menuFor(View view) {
+        return popup != null && popup.getView() == view && !popup.getBubble() ? popup : null;
+    }
+
+    boolean holdingMenu() {
+        return popup != null && !popup.getBubble() && !popup.getClosing() && popup.getDisplaying();
+    }
 
     void invalidatePopup(View view) {
         SymbolPopup active = popupFor(view);
@@ -172,6 +193,8 @@ final class KeyboardLayers {
         lifted.clear();
         foreground.clear();
         blurred.clear();
+        popupBlur.clear();
+        behindPopup.discardDisplayList();
         candidateGrid.clear();
         expandedCandidates.clear();
         keyboard.discardDisplayList();
@@ -180,7 +203,7 @@ final class KeyboardLayers {
 
     Object draw(XposedInterface.Chain chain, View root, Canvas canvas) throws Throwable {
         foreground.clear();
-        SymbolPopup visiblePopup = popup != null && (popup.getClosing() || popup.getView().isShown()) ? popup : null;
+        SymbolPopup visiblePopup = popup != null && popup.getDisplaying() ? popup : null;
         SymbolPopup strokePopup = expandedCandidates.strokePopup();
         if (!canvas.isHardwareAccelerated() || root.getWidth() <= 0 || root.getHeight() <= 0
                 || (!style.motion().hasOverflow() && visiblePopup == null && strokePopup == null)) {
@@ -202,6 +225,7 @@ final class KeyboardLayers {
         // Exclude the raised face from the source. The IME window's regional blur is drawn
         // below both passes, so only same-window content is filtered here.
         blurMask.rewind();
+        pictureMask.rewind();
         float blurStrength = 0f;
         var keys = lifted.entrySet().iterator();
         while (keys.hasNext()) {
@@ -212,22 +236,51 @@ final class KeyboardLayers {
                 keys.remove();
                 continue;
             }
-            float strength = candidateGrid.owns(key.view) ? 0f : press.backdropStrength();
+            float strength = key.standaloneLogo || candidateGrid.owns(key.view) ? 0f : press.backdropStrength();
             placeKey(root, key, strength > 0f);
             blurStrength = Math.max(blurStrength, strength);
             foreground.add(key);
-        }
-        if (visiblePopup != null) {
-            visiblePopup.addBackdrop(blurMask);
-            blurStrength = Math.max(blurStrength, visiblePopup.getOpacity());
         }
         if (strokePopup != null) {
             strokePopup.addBackdrop(blurMask);
             blurStrength = Math.max(blurStrength, strokePopup.getOpacity());
         }
 
-        if (blurMask.isEmpty() || blurStrength <= 0f || !blurred.draw(canvas, keyboard, blurMask, width, height,
-                7f * root.getResources().getDisplayMetrics().density, blurStrength, Color.TRANSPARENT)) {
+        // The bubble/menu has a separate radius. Keep the ordinary key/first-stroke
+        // blur intact, even with a sharp popup or a simultaneous multi-finger drag.
+        popupMask.rewind();
+        if (visiblePopup != null && visiblePopup.getBlurRadius() > 0f) visiblePopup.addBackdrop(popupMask);
+        if (visiblePopup == null || popupMask.isEmpty()) {
+            drawKeys(canvas, width, height, blurStrength);
+        } else {
+            RenderNode source = keyboard;
+            if (!foreground.isEmpty() || !blurMask.isEmpty()) {
+                behindPopup.setPosition(0, 0, width, height);
+                RecordingCanvas keysCanvas = behindPopup.beginRecording();
+                try {
+                    drawKeys(keysCanvas, width, height, blurStrength);
+                } finally {
+                    behindPopup.endRecording();
+                }
+                source = behindPopup;
+            }
+            if (!popupBlur.draw(canvas, source, popupMask, width, height, visiblePopup.getBlurRadius(),
+                    visiblePopup.getOpacity(), Color.TRANSPARENT, style.material().pictureSource(root)))
+                canvas.drawRenderNode(source);
+        }
+        // The native stroke labels were excluded from the recording by drawPopup(Chain).
+        if (strokePopup != null) strokePopup.drawPopup(canvas);
+        return null;
+    }
+
+    private void drawKeys(Canvas canvas, int width, int height, float blurStrength) {
+        // Keep the image below nearby keys and lettering. The existing live blur
+        // still samples the actual content crossed by a moving key.
+        if (!pictureMask.isEmpty()) style.material().at(root).drawPicture(canvas, pictureMask, 0f, 0f);
+        if (!blurred.draw(canvas, keyboard, blurMask, width, height,
+                PictureGlass.radius(style.appearance().getKeyBlur(), root.getResources().getDisplayMetrics().density),
+                blurStrength, Color.TRANSPARENT,
+                expandedCandidates.strokePopup() != null ? style.material().pictureSource(root) : null)) {
             canvas.drawRenderNode(keyboard);
         }
         for (LiftedKey key : foreground) {
@@ -236,18 +289,21 @@ final class KeyboardLayers {
             canvas.drawRenderNode(key.content);
             canvas.restoreToCount(saved);
         }
-        // The native stroke labels were excluded from the recording by drawPopup(Chain).
-        if (strokePopup != null) strokePopup.drawPopup(canvas);
-        return null;
     }
 
     boolean lift(View view, Object id, RectF face, float radius, IconButtonMotion.Press press,
                  XposedInterface.Chain chain) throws Throwable {
-        return lift(view, id, face, radius, press, chain, false);
+        return lift(view, id, face, radius, press, chain, false, CouiCorners.WEIGHT);
     }
 
     boolean lift(View view, Object id, RectF face, float radius, IconButtonMotion.Press press,
-                 XposedInterface.Chain chain, boolean clipboard) throws Throwable {
+                 XposedInterface.Chain chain, boolean clipboard, float cornerWeight) throws Throwable {
+        return lift(view, id, face, radius, press, chain, clipboard, cornerWeight, false);
+    }
+
+    boolean lift(View view, Object id, RectF face, float radius, IconButtonMotion.Press press,
+                 XposedInterface.Chain chain, boolean clipboard, float cornerWeight, boolean standaloneLogo)
+            throws Throwable {
         if (!recording || !press.overflows() || face.isEmpty()
                 || (clipboard && (!view.getLocalVisibleRect(visibleFace)
                     || !visibleFace.contains(0, 0, view.getWidth(), view.getHeight())))
@@ -259,14 +315,17 @@ final class KeyboardLayers {
         }
         LiftedKey key = lifted.computeIfAbsent(id, ignored -> new LiftedKey(view));
         key.clipboard = clipboard;
+        key.standaloneLogo = standaloneLogo;
         key.face.set(face);
         key.radius = radius;
+        key.cornerWeight = cornerWeight;
         boolean clipped = style.clipLiftedPreview(view, key.clip, previewFade);
         float centerX = face.centerX();
         float centerY = face.centerY();
         key.content.setPosition(0, 0, view.getWidth(), view.getHeight());
         RecordingCanvas canvas = key.content.beginRecording();
         int saved = canvas.getSaveCount();
+        style.material().beginLift();
         try {
             if (press != null) press.transform(canvas, centerX, centerY);
             if (clipped) previewFade.save(canvas, view.getHeight());
@@ -275,6 +334,7 @@ final class KeyboardLayers {
             chain.proceed(arguments);
             if (clipped) previewFade.draw(canvas, view.getHeight());
         } finally {
+            key.picture = style.material().finishLift();
             canvas.restoreToCount(saved);
             key.content.endRecording();
         }
@@ -286,8 +346,15 @@ final class KeyboardLayers {
     private void placeKey(View root, LiftedKey key, boolean blur) {
         RectF face = key.face;
         localToRoot(key.view, root, key.mapping);
-        facePath.set(style.material().outline(face.width(), face.height(), key.radius));
-        facePath.offset(face.left, face.top);
+        if (key.standaloneLogo) {
+            // Bounds only keep oversized artwork inside the keyboard while dragging.
+            // No rounded contour or blur mask is associated with a bare glyph.
+            facePath.rewind();
+            facePath.addRect(face, Path.Direction.CW);
+        } else {
+            facePath.set(style.material().outline(face.width(), face.height(), key.radius, key.cornerWeight));
+            facePath.offset(face.left, face.top);
+        }
         if (!key.clip.isEmpty()) {
             previewClip.reset();
             previewClip.addRect(key.clip.left, key.clip.top, key.clip.right, key.clip.bottom, Path.Direction.CW);
@@ -299,7 +366,8 @@ final class KeyboardLayers {
         if (style.fitLiftedPreview(key.view, root, faceBounds, previewFit)) {
             key.mapping.postConcat(previewFit);
             facePath.transform(previewFit);
-        } else {
+        } else if (!ToolbarPager.isPageButton(key.view)) {
+            // Page cards must leave the viewport with their page, not get pinned to its edge.
             // The floating body is clipped below the grip and above the resize strip.
             float vertical = 0f;
             int inset = 0;
@@ -318,6 +386,7 @@ final class KeyboardLayers {
             }
         }
         if (blur) blurMask.addPath(facePath);
+        if (key.picture && !key.standaloneLogo) pictureMask.addPath(facePath);
     }
 
     static float horizontalShift(RectF bounds, int width) {
@@ -337,7 +406,10 @@ final class KeyboardLayers {
         final RectF face = new RectF();
         final Rect clip = new Rect();
         float radius;
+        float cornerWeight;
         boolean clipboard;
+        boolean standaloneLogo;
+        boolean picture;
         final Matrix transform = new Matrix();
         final Matrix mapping = new Matrix();
 

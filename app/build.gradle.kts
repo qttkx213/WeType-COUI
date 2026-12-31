@@ -16,12 +16,19 @@ android {
     buildFeatures.compose = true
     buildFeatures.buildConfig = true
 
+    // Only the standalone settings app checks GitHub for module releases.
+    if (!embedded) {
+        for (type in listOf("debug", "release")) {
+            sourceSets.getByName(type).manifest.srcFile("src/normal/AndroidManifest.xml")
+        }
+    }
+
     defaultConfig {
         applicationId = "local.wetype.couiglass"
         minSdk = 31
         targetSdk = 37
-        versionCode = 38
-        versionName = "0.6.0"
+        versionCode = 39
+        versionName = "0.7.0"
         buildConfigField("boolean", "EMBEDDED", embedded.toString())
     }
 
@@ -48,6 +55,8 @@ dependencies {
     compileOnly("io.github.libxposed:api:102.0.0")
     implementation("io.github.libxposed:service:102.0.0")
     implementation("io.github.itoseo:coui:17.0.2")
+    implementation("com.caverock:androidsvg-aar:1.4")
+    implementation("com.materialkolor:material-color-utilities-jvm:4.1.1")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.dynamicanimation:dynamicanimation:1.1.0")
     testImplementation("junit:junit:4.13.2")

@@ -28,7 +28,8 @@ import kotlin.math.sign
 internal class SymbolCategories(
     private val style: KeyboardStyle, group: ViewGroup, original: Drawable?, private val adapterPosition: Method,
     private val rebindCells: (ViewGroup) -> Unit,
-) : KeyboardControls.ControlBackground(original), View.OnLayoutChangeListener {
+) : KeyboardControls.ControlBackground(original), View.OnLayoutChangeListener, PanelParts.Track {
+    override val part = PanelParts.SYMBOLS
     private val owner = WeakReference(group)
     private val density = group.resources.displayMetrics.density
     private val inset = 2f * density
@@ -157,7 +158,7 @@ internal class SymbolCategories(
                 override fun proceed(args: Array<out Any?>): Any? =
                     drawContents(group, args[0] as Canvas, null) { chain.proceed(args) }
             }
-            if (style.layers().lift(group, group, track, segment.outerRadius, motion, drawStrip)) return null
+            if (style.layers().lift(group, group, track, segment.outlineRadius(style), motion, drawStrip)) return null
         }
         return drawContents(group, chain.getArg(0) as Canvas, motion) { chain.proceed() }
     }

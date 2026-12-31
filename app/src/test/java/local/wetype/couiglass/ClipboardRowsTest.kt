@@ -2,10 +2,29 @@ package local.wetype.couiglass
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ClipboardRowsTest {
+    @Test fun phraseRowBindsItsOwnMenuAndLeavesTheNestedTextScrollerAlone() {
+        val symbols = listOf("custom_phrase_scroll_view", "custom_phrase_item_line1", "custom_phrase_content_tv",
+            "custom_phrase_action_container", "custom_phrase_action_delete_confirm", "custom_phrase_more_btn")
+        val ids = HostResources.bind { type, name ->
+            val index = symbols.indexOf(name)
+            if (type == "id" && index >= 0) 0x7f090900 + index else 0
+        }
+        val phrase = ClipboardRowKind.PHRASE
+        val references = listOf(phrase.scrollId, phrase.cardId, phrase.textId, phrase.menuId, phrase.confirmId, phrase.moreId)
+        references.forEachIndexed { index, id -> assertEquals(0x7f090900 + index, ids.resource(id)) }
+        assertEquals(phrase, ClipboardRowKind.forScroll(ids.reference(0x7f090900)))
+        assertTrue(ClipboardRowKind.isMenu(ids.reference(0x7f090903)))
+        assertNull(ClipboardRowKind.forScroll(0x7f090191)) // custom_phrase_content_scrollview
+        assertFalse(ClipboardRowKind.isMenu(phrase.cardId))
+        assertEquals(ClipboardRowKind.CLIPBOARD, ClipboardRowKind.forScroll(0x7f09014a))
+        assertTrue(ClipboardRowKind.isMenu(0x7f090133))
+    }
+
     @Test fun wholeRightThirdIncludesKeywordsButNotTheRestOfTheCard() {
         assertFalse(clipboardHandleHit(671.9f, 20f, 1008, 224, true))
         assertTrue(clipboardHandleHit(672f, 0f, 1008, 224, true))

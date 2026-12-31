@@ -19,6 +19,7 @@ internal fun handwritingPageSize(width: Int, cell: Int, gap: Int, count: Int): I
 internal class HandwritingSegments(private val style: KeyboardStyle, private val menu: ViewGroup) {
     private val segment = CouiSegmentButton(menu) { menu.invalidate() }
     private val track = RectF()
+    private val face = RectF()
     private val motionBounds = Rect()
     private val inset = 2f * menu.resources.displayMetrics.density
     private val slop = ViewConfiguration.get(menu.context).scaledTouchSlop
@@ -50,9 +51,22 @@ internal class HandwritingSegments(private val style: KeyboardStyle, private val
     }
 
     fun draw(canvas: Canvas) {
-        style.motion().sample(menu)?.transform(canvas, track.centerX(), track.centerY())
-        segment.draw(canvas, style)
-        segment.clipTrack(canvas, style)
+        val key = style.toolAppearance(menu)
+        face.set(track)
+        KeyDrawing.resize(face, key)
+        style.motion().sample(menu)?.transform(canvas, face.centerX(), face.centerY())
+        if (key.useSegmentTrack) {
+            KeyDrawing.moveInk(canvas, key, track.width(), track.height())
+            segment.draw(canvas, style, indicatorColor = key.selectionColor())
+            segment.clipTrack(canvas, style)
+        } else {
+            val density = menu.resources.displayMetrics.density
+            style.material().at(menu).draw(canvas, face.left, face.top, face.right, face.bottom, density,
+                255, false, style.dark(), null, key)
+            // The caller draws the original row labels in this same saved canvas.
+            KeyDrawing.moveInk(canvas, key, track.width(), track.height())
+            segment.drawIndicator(canvas, style, 255, indicatorColor = key.selectionColor(), appearance = key)
+        }
     }
 
     private fun hit(x: Float, y: Float): View? {

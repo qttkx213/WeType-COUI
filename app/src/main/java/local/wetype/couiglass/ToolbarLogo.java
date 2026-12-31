@@ -7,17 +7,14 @@ import android.graphics.ColorFilter;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
-import android.util.StateSet;
-import android.view.View;
 import android.widget.ImageView;
 
 import java.lang.ref.WeakReference;
 
-/** Draws the stock logo glyph over the TopAppBar face, with the baked-in disc removed. */
+/** Stock WeType glyph on the TopAppBar face, or a standalone replacement. */
 final class ToolbarLogo extends Drawable {
-    private static final int[] PRESSED = {android.R.attr.state_pressed};
-    private static final int[] SELECTED = {android.R.attr.state_selected};
     private static final int SIZE = 96;
     private final KeyboardStyle style;
     private final WeakReference<ImageView> image;
@@ -25,6 +22,7 @@ final class ToolbarLogo extends Drawable {
     private final Bitmap glyph;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final float density;
+    private final RectF face = new RectF();
 
     static ToolbarLogo create(KeyboardStyle style, ImageView view, Drawable original) {
         if (original.getIntrinsicWidth() <= 0 || original.getIntrinsicHeight() <= 0) return null;
@@ -77,17 +75,31 @@ final class ToolbarLogo extends Drawable {
     @Override public void draw(Canvas canvas) {
         Rect r = getBounds();
         ImageView view = image.get();
-        View owner = view != null && view.getParent() instanceof View parent ? parent : view;
-        boolean active = (owner != null && owner.isPressed()) || StateSet.stateSetMatches(PRESSED, getState())
-                || StateSet.stateSetMatches(SELECTED, getState());
+        KeyAppearance key = style.toolAppearance(view);
+        face.set(r);
+        KeyDrawing.resize(face, key);
+        // ViewHooks already applies COUI motion around this center. Never translate
+        // the geometry again or draw a button under transparent parts of the artwork.
+        if (KeyContent.standaloneLogo("logo", key) && KeyContent.drawLogo(canvas, key,
+                face.centerX(), face.centerY(), face.width(), face.height(), style.dark(), paint.getAlpha())) return;
+        // The native wrapper can stay selected after the pointer was released. Its
+        // state must not substitute a flat press mask for the COUI touch spotlight.
         IconButtonMotion.Press motion = style.motion().sample(view);
-        style.material().draw(canvas, r.left, r.top, r.right, r.bottom, density, paint.getAlpha(),
-                active, style.dark(), motion);
-        canvas.drawBitmap(glyph, null, r, paint);
+        style.material().at(view).draw(canvas, face.left, face.top, face.right, face.bottom, density, paint.getAlpha(),
+                false, style.dark(), motion, key);
+        int saved = canvas.getSaveCount();
+        try {
+            if (key.getGeometry().getMovesInk()) {
+                canvas.save();
+                KeyDrawing.moveInk(canvas, key, r.width(), r.height());
+            }
+            if (key.getChangesInk()) KeyDrawing.beginInk(canvas, key, r.left, r.top, r.right, r.bottom);
+            canvas.drawBitmap(glyph, null, r, paint);
+        } finally {
+            canvas.restoreToCount(saved);
+        }
     }
 
-    @Override public boolean isStateful() { return true; }
-    @Override protected boolean onStateChange(int[] state) { invalidateSelf(); return true; }
     @Override public int getIntrinsicWidth() { return original.getIntrinsicWidth(); }
     @Override public int getIntrinsicHeight() { return original.getIntrinsicHeight(); }
     @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); invalidateSelf(); }

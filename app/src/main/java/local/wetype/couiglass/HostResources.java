@@ -18,13 +18,19 @@ final class HostResources {
             7f090072 alternative_item_root
             7f090073 alternative_py_item_root
             7f09008c associate_container_rv
+            7f090097 back_btn
             7f0900a8 below_bg_fl
             7f0900a9 below_view
             7f0900d9 button_ikb
             7f0900e7 candidate_container
+            7f0900f3 candidate_item_container_rl
+            7f0900fa candidate_item_text
             7f0900fe candidate_normal_container_rl
             7f090108 candidate_type_tab_container
+            7f09012d clipboard_action_add_container
+            7f090130 clipboard_action_bomb_container
             7f090133 clipboard_action_container
+            7f090134 clipboard_action_delete
             7f090135 clipboard_action_delete_confirm
             7f090139 clipboard_container_icon
             7f09013b clipboard_content_tv
@@ -35,8 +41,17 @@ final class HostResources {
             7f090149 clipboard_more_btn
             7f09014a clipboard_scroll_view
             7f090151 close_candidate_iv
+            7f09017c custom2_btn
+            7f09017f custom_btn
+            7f090184 custom_phrase_action_container
+            7f090185 custom_phrase_action_delete
+            7f090186 custom_phrase_action_delete_confirm
+            7f09018a custom_phrase_action_edit
+            7f09018c custom_phrase_action_top
             7f090192 custom_phrase_content_tv
+            7f09019d custom_phrase_input_code_tv
             7f09019e custom_phrase_item_line1
+            7f09019f custom_phrase_more_btn
             7f0901a0 custom_phrase_scroll_view
             7f0901aa custom_tool_line1
             7f0901ab custom_tool_line2
@@ -44,13 +59,19 @@ final class HostResources {
             7f0901ae custom_tool_setting_base_grid_view_inner_container
             7f0901af custom_tool_setting_base_grid_view_out_container
             7f0901b0 custom_toolbar_edit_mode_complete_image_container_view
+            7f0901b1 custom_toolbar_edit_mode_complete_image_view
             7f0901b3 custom_toolbar_hide_keyboard_fixed_view
             7f0901b7 custom_toolbar_index_container_ll
             7f0901b8 custom_toolbar_item_container_for_recent_use_item
             7f0901b9 custom_toolbar_item_container_view
+            7f0901bd custom_toolbar_item_inter_container_view
+            7f0901bf custom_toolbar_item_reduce_container_view
             7f0901c2 custom_toolbar_recyclerview
             7f09020a emoji_item_container_rl
+            7f09020d emoji_quick_check_normal
             7f09027a hw_symbol_key_list
+            7f0902d1 key_information_container_fl
+            7f0902d2 key_information_content_tv
             7f090291 ime_click_emoji
             7f090292 ime_click_keyboard_choose
             7f09029c ime_settings_item_list
@@ -99,6 +120,8 @@ final class HostResources {
             7f09048b s10_setting_container
             7f09048c s10_setting_custom_toolbar_item_icon
             7f09048d s10_setting_custom_toolbar_item_icon_bg
+            7f09048e s10_setting_custom_toolbar_item_text
+            7f090492 s10_setting_item_text
             7f090494 s10_text_to_image
             7f090497 s11_emoji_type_container
             7f090498 s4_symbol_key_container
@@ -125,6 +148,7 @@ final class HostResources {
             7f090544 stroke_expand_divider
             7f090545 stroke_filter_container
             7f090552 symbol_keys_item_tv
+            7f090553 symbol_root
             7f090554 symbol_type_imageview
             7f090558 t15_clipboard_list
             7f090559 t15_custom_phrase_list

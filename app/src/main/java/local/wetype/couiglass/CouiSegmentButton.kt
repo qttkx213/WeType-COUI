@@ -62,8 +62,7 @@ internal class CouiSegmentButton(host: View, private val invalidate: () -> Unit)
     private var targetId = -1
     private val targetBounds = RectF()
     private val indicator = RectF()
-    private val trackSurface = Surface(density, false)
-    private val indicatorSurface = Surface(density, true)
+    private val material = Material(density)
     private var widthLimit = 0f
     private val position = Axis(0f, .75f, invalidate)
     private val width = Axis(0f, .75f, invalidate)
@@ -126,60 +125,40 @@ internal class CouiSegmentButton(host: View, private val invalidate: () -> Unit)
         followDrag(dragPosition(fingerX))
     }
 
-    fun draw(canvas: Canvas, style: KeyboardStyle, alpha: Int = 255, indicatorColor: Int? = null) {
-        drawTrack(canvas, style, alpha)
-        drawIndicator(canvas, style, alpha, indicatorColor)
+    private fun trackStyle(style: KeyboardStyle) = (owner.get()?.background as? PanelParts.Track)
+        ?.let { style.appearance().segmentKey(it.part) }
+
+    fun outlineRadius(style: KeyboardStyle) =
+        popupRadius(outerRadius, track.width(), track.height(), trackStyle(style))
+
+    fun draw(canvas: Canvas, style: KeyboardStyle, alpha: Int = 255, indicatorColor: Int? = null,
+        appearance: KeyAppearance? = trackStyle(style), popup: Boolean = false,
+        highlight: MenuHighlight? = null,
+    ) {
+        drawTrack(canvas, style, alpha, appearance, popup)
+        drawIndicator(canvas, style, alpha, indicatorColor, appearance, highlight)
     }
 
-    fun drawTrack(canvas: Canvas, style: KeyboardStyle, alpha: Int) {
-        if (alpha <= 0 || track.isEmpty) return
-        val dark = style.dark()
-        val outline = style.material().outline(track.width(), track.height(), outerRadius)
-        val saved = canvas.save()
-        try {
-            canvas.translate(track.left, track.top)
-            trackSurface.draw(canvas, outline, track.width(), track.height(), outerRadius,
-                CouiPalette.topBarFill(dark, 255), alpha, dark)
-        } finally {
-            canvas.restoreToCount(saved)
-        }
+    fun drawTrack(canvas: Canvas, style: KeyboardStyle, alpha: Int,
+        appearance: KeyAppearance? = trackStyle(style), popup: Boolean = false,
+    ) {
+        val surface = style.material().at(if (popup) null else owner.get())
+        material.drawTrack(canvas, surface, track, outerRadius, style.dark(), alpha, appearance)
     }
 
     fun clipTrack(canvas: Canvas, style: KeyboardStyle) {
         canvas.translate(track.left, track.top)
-        canvas.clipPath(style.material().outline(track.width(), track.height(), outerRadius))
+        canvas.clipPath(style.material().outline(track.width(), track.height(), outlineRadius(style)))
         canvas.translate(-track.left, -track.top)
     }
 
-    fun drawIndicator(canvas: Canvas, style: KeyboardStyle, alpha: Int, indicatorColor: Int? = null) {
+    fun drawIndicator(canvas: Canvas, style: KeyboardStyle, alpha: Int, indicatorColor: Int? = null,
+        appearance: KeyAppearance? = trackStyle(style), highlight: MenuHighlight? = null,
+    ) {
         if (alpha <= 0 || !indicatorRect(ValueAnimator.areAnimatorsEnabled())) return
-        val dark = style.dark()
-        val material = style.material()
-        val fill = CouiPalette.topBarFill(dark, 255)
-        val saved = canvas.save()
-        try {
-            canvas.translate(track.left, track.top)
-
-            if (scrollable || scrollsThroughEnds()) {
-                // Clip inside the same track rim even when its end cells change.
-                val gap = scrollInset()
-                canvas.translate(gap, gap)
-                canvas.clipPath(material.outline(track.width() - 2f * gap, track.height() - 2f * gap,
-                    (outerRadius - gap).coerceAtLeast(0f)))
-                canvas.translate(-gap, -gap)
-            } else {
-                canvas.clipPath(material.outline(track.width(), track.height(), outerRadius))
-            }
-
-            val width = indicator.width()
-            val height = indicator.height()
-            val radius = (outerRadius - inset(track, height)).coerceIn(0f, minOf(width, height) / 2f)
-            val color = indicatorColor ?: ColorUtils.compositeColors(CouiPalette.pressMask(dark), fill)
-            canvas.translate(indicator.left - track.left, indicator.top - track.top)
-            indicatorSurface.draw(canvas, material.outline(width, height, radius), width, height, radius, color, alpha, dark)
-        } finally {
-            canvas.restoreToCount(saved)
-        }
+        val clipInset = if (scrollable || scrollsThroughEnds()) scrollInset() else null
+        material.drawIndicator(canvas, style.material(), track, outerRadius, style.dark(), indicator,
+            clipInset, alpha, indicatorColor, appearance, highlight)
     }
 
     fun onTouch(event: MotionEvent, hitId: (Float, Float) -> Int?, canDrag: (Int) -> Boolean = { true }): Touch {
@@ -549,6 +528,57 @@ internal class CouiSegmentButton(host: View, private val invalidate: () -> Unit)
         }
     }
 
+    /** Same glass, clipping and rim in the IME and its static editor preview. */
+    internal class Material(density: Float) {
+        private val trackSurface = Surface(density, false)
+        private val indicatorSurface = Surface(density, true)
+
+        fun drawTrack(canvas: Canvas, material: KeySurface, track: RectF, outerRadius: Float, dark: Boolean,
+            alpha: Int = 255, appearance: KeyAppearance? = null,
+        ) {
+            if (alpha <= 0 || track.isEmpty) return
+            val radius = popupRadius(outerRadius, track.width(), track.height(), appearance)
+            val outline = material.outline(track.width(), track.height(), radius)
+            val saved = canvas.save()
+            try {
+                canvas.translate(track.left, track.top)
+                if (appearance?.opacity != 0) material.drawPicture(canvas, outline, track.left, track.top)
+                trackSurface.draw(canvas, outline, track.width(), track.height(), radius,
+                    appearance?.faceColor(dark) ?: material.controlColor(dark, 255), alpha, dark, appearance)
+            } finally {
+                canvas.restoreToCount(saved)
+            }
+        }
+
+        fun drawIndicator(canvas: Canvas, material: KeySurface, track: RectF, outerRadius: Float, dark: Boolean,
+            indicator: RectF, clipInset: Float? = null, alpha: Int = 255, indicatorColor: Int? = null,
+            appearance: KeyAppearance? = null, highlight: MenuHighlight? = null,
+        ) {
+            val fill = appearance?.faceColor(dark) ?: material.controlColor(dark, 255)
+            val trackRadius = popupRadius(outerRadius, track.width(), track.height(), appearance)
+            val saved = canvas.save()
+            try {
+                val gap = clipInset ?: 0f
+                val rim = material.outline(track.width() - 2f * gap, track.height() - 2f * gap,
+                    (trackRadius - gap).coerceAtLeast(0f))
+                canvas.translate(track.left + gap, track.top + gap)
+                canvas.clipPath(rim)
+
+                val width = indicator.width()
+                val height = indicator.height()
+                val radius = (trackRadius - inset(track, height)).coerceIn(0f, minOf(width, height) / 2f)
+                val color = indicatorColor ?: material.tones?.container ?: appearance.selectionColor()
+                    ?: ColorUtils.compositeColors(CouiPalette.pressMask(dark), fill)
+                val shape = material.outline(width, height, radius)
+                highlight?.record(track, rim, gap, shape, indicator)
+                canvas.translate(indicator.left - track.left - gap, indicator.top - track.top - gap)
+                indicatorSurface.draw(canvas, shape, width, height, radius, color, alpha, dark, appearance)
+            } finally {
+                canvas.restoreToCount(saved)
+            }
+        }
+    }
+
     private class Surface(private val density: Float, private val indicator: Boolean) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val rim = CouiSegmentRim(density, indicator)
@@ -556,11 +586,15 @@ internal class CouiSegmentButton(host: View, private val invalidate: () -> Unit)
         private var contour: CouiContour? = null
         private var shaderFailed = false
 
-        fun draw(canvas: Canvas, shape: Path, width: Float, height: Float, radius: Float, tint: Int, alpha: Int, dark: Boolean) {
+        fun draw(canvas: Canvas, shape: Path, width: Float, height: Float, radius: Float, tint: Int,
+            alpha: Int, dark: Boolean, appearance: KeyAppearance?,
+        ) {
             val color = CouiPalette.fade(tint, alpha)
-            val edge = rim.opacity(dark)
-            val glow = if (indicator) 0f else (if (dark) .04f else .12f)
-            val shader = if (Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated && !shaderFailed) {
+            if (color ushr 24 == 0) return
+            val highlight = (appearance?.highlight ?: 100) / 100f
+            val edge = (rim.opacity(dark) * highlight).coerceAtMost(1f)
+            val glow = if (indicator) 0f else (if (dark) .04f else .12f) * highlight
+            val shader = if (highlight > 0f && Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated && !shaderFailed) {
                 try {
                     val effect = contour ?: CouiContour(style = CouiContourStyle.Button).also { contour = it }
                     effect.shader(Size(width, height), density, radius, CouiCorners.WEIGHT, Color(color),
@@ -576,10 +610,10 @@ internal class CouiSegmentButton(host: View, private val invalidate: () -> Unit)
             paint.shader = shader
             paint.color = if (shader == null) color else 0xFFFFFFFF.toInt()
             canvas.drawPath(shape, paint)
-            if (shader != null) return
+            if (shader != null || highlight == 0f) return
 
             // The popup's closing bitmap also needs the rim on a software canvas.
-            rim.draw(canvas, shape, 0f, height, alpha, dark)
+            rim.draw(canvas, shape, 0f, height, alpha, dark, highlight)
         }
     }
 
@@ -630,12 +664,14 @@ internal class CouiSegmentRim(density: Float, private val indicator: Boolean) {
 
     fun opacity(dark: Boolean) = if (indicator) (if (dark) .12f else .62f) else (if (dark) .60f else .50f)
 
-    fun draw(canvas: Canvas, shape: Path, top: Float, height: Float, alpha: Int, dark: Boolean) {
+    fun draw(canvas: Canvas, shape: Path, top: Float, height: Float, alpha: Int, dark: Boolean,
+        highlight: Float = 1f,
+    ) {
         scale.setScale(1f, height)
         scale.postTranslate(0f, top)
         gradient.setLocalMatrix(scale)
         rim.shader = gradient
-        rim.alpha = (alpha * opacity(dark)).roundToInt()
+        rim.alpha = (alpha * opacity(dark) * highlight).roundToInt().coerceAtMost(255)
         val saved = canvas.save()
         canvas.clipPath(shape)
         canvas.drawPath(shape, rim)

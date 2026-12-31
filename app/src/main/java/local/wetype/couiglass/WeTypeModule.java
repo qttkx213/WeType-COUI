@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.inputmethodservice.InputMethodService;
 import android.os.Build;
+import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
@@ -18,6 +19,7 @@ import android.view.inputmethod.EditorInfo;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.HashMap;
 
 import io.github.libxposed.api.XposedModule;
 
@@ -32,28 +34,50 @@ public final class WeTypeModule extends XposedModule {
     private boolean hostHooksInstalled;
     private Class<?> keyView;
     private Method darkSkin;
+    private KeyboardTheme theme;
     private InputMethodService service;
     private KeyboardStyle style;
     private boolean overlayEditorBackdrop;
     private volatile int letterCase;
     private boolean blockAtStartup;
+    private volatile BoardAppearance appearance = BoardAppearance.DEFAULT;
+    private android.os.Handler refreshHandler;
     // RemotePreferences holds listeners weakly. Keep this one for the IME process lifetime.
     private final SharedPreferences.OnSharedPreferenceChangeListener settingsListener = (prefs, key) -> {
-        if (KeyboardSettings.LETTER_CASE.equals(key)) {
-            letterCase = prefs.getInt(key, KeyboardSettings.FOLLOW_SHIFT);
-        }
+        if (key != null && !KeyboardSettings.LETTER_CASE.equals(key) && !key.startsWith(BoardAppearance.PREFIX)) return;
+        if (!refreshHandler.hasMessages(0)) refreshHandler.sendEmptyMessage(0);
     };
 
     // Scope the command to the live keyboard service, not the main WeType process. Only the
     // module signing identity may send it. An APK update can detach the old preferences listener.
     private final BroadcastReceiver keyboardControl = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
+            if (BuildConfig.EMBEDDED && KeyboardSettings.APPEARANCE.equals(intent.getAction())) {
+                // The full snapshot includes removals (e.g. restoring a single key).
+                Bundle values = intent.getExtras();
+                var overrides = new HashMap<String, Object>();
+                if (values != null) {
+                    for (String name : values.keySet()) {
+                        if (!name.startsWith(BoardAppearance.PREFIX)) continue;
+                        Object value = values.get(name);
+                        if (value instanceof String || value instanceof Integer) overrides.put(name, value);
+                    }
+                }
+                letterCase = intent.getIntExtra(KeyboardSettings.LETTER_CASE, KeyboardSettings.FOLLOW_SHIFT);
+                appearance = BoardAppearance.read(overrides);
+                refreshAppearance();
+                return;
+            }
             if (style == null || service == null) return;
             int pid = android.os.Process.myPid();
             if (KeyboardSettings.STATUS.equals(intent.getAction()) && isOrderedBroadcast()) {
                 setResultCode(pid);
                 setResultData(BuildConfig.VERSION_NAME);
                 getResultExtras(true).putBoolean(HotUpdateBlocker.KEY, blockAtStartup);
+                if (intent.getBooleanExtra(ToolbarLayout.EXTRA, false)) {
+                    int[] actions = style.toolbarSnapshot();
+                    if (actions != null) getResultExtras(true).putIntArray(ToolbarLayout.EXTRA, actions);
+                }
             } else if (KeyboardSettings.RESTART.equals(intent.getAction()) && intent.getIntExtra("pid", -1) == pid) {
                 trace("Restart requested by module settings");
                 android.os.Process.killProcess(pid);
@@ -61,7 +85,21 @@ public final class WeTypeModule extends XposedModule {
         }
     };
 
+    private void readAppearance(SharedPreferences prefs) {
+        try {
+            letterCase = prefs.getInt(KeyboardSettings.LETTER_CASE, KeyboardSettings.FOLLOW_SHIFT);
+            appearance = BoardAppearance.read(prefs.getAll());
+        } catch (RuntimeException error) {
+            warn("Unable to refresh keyboard appearance", error);
+        }
+    }
+
     int letterCase() { return letterCase; }
+    BoardAppearance appearance() { return appearance; }
+    private void refreshAppearance() {
+        if (theme != null) theme.update(this, appearance.getTheme());
+        if (style != null) style.appearanceChanged();
+    }
     private static volatile boolean editorContentKept;
 
     @Override public void onModuleLoaded(ModuleLoadedParam param) {
@@ -78,6 +116,9 @@ public final class WeTypeModule extends XposedModule {
         String process = currentProcess();
         if (param.isFirstPackage() && PACKAGE.equals(param.getPackageName()) && process != null
                 && (process.equals(PACKAGE) || process.startsWith(PACKAGE + ":"))) {
+            if (BuildConfig.EMBEDDED && PACKAGE.equals(process)) {
+                installFeature("Embedded settings", () -> EmbeddedScreens.install(this));
+            }
             installFeature("WeType RFix filter", () -> {
                 blockAtStartup = blocksHotUpdates();
                 if (blockAtStartup) {
@@ -89,7 +130,6 @@ public final class WeTypeModule extends XposedModule {
     }
 
     private boolean blocksHotUpdates() {
-        if (BuildConfig.EMBEDDED) return true;
         try {
             if ((getFrameworkProperties() & PROP_CAP_REMOTE) != 0) {
                 return getRemotePreferences(HotUpdateBlocker.GROUP)
@@ -196,22 +236,32 @@ public final class WeTypeModule extends XposedModule {
     private void installHostHooks(InputMethodService ime) {
         hostHooksInstalled = true;
         ClassLoader loader = ime.getClass().getClassLoader();
-        if (!BuildConfig.EMBEDDED) installFeature("Keyboard status", () -> {
+        installFeature("Keyboard status", () -> {
             IntentFilter filter = new IntentFilter(KeyboardSettings.STATUS);
             filter.addAction(KeyboardSettings.RESTART);
             Context app = ime.getApplicationContext();
-            if (Build.VERSION.SDK_INT >= 33) {
+            if (BuildConfig.EMBEDDED) {
+                filter.addAction(KeyboardSettings.APPEARANCE);
+                androidx.core.content.ContextCompat.registerReceiver(app, keyboardControl, filter,
+                        androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
+            } else if (Build.VERSION.SDK_INT >= 33) {
                 app.registerReceiver(keyboardControl, filter, KeyboardSettings.CONTROL, null, Context.RECEIVER_EXPORTED);
             } else {
                 app.registerReceiver(keyboardControl, filter, KeyboardSettings.CONTROL, null);
             }
         });
-        if (!BuildConfig.EMBEDDED) installFeature("Keyboard preferences", () -> {
+        installFeature("Keyboard preferences", () -> {
             if ((getFrameworkProperties() & PROP_CAP_REMOTE) == 0) return;
             SharedPreferences prefs = getRemotePreferences(HotUpdateBlocker.GROUP);
-
+            // Keep the Xposed-only module out of R8's shared Compose startup Runnables.
+            refreshHandler = new android.os.Handler(ime.getMainLooper()) {
+                @Override public void handleMessage(android.os.Message message) {
+                    readAppearance(prefs);
+                    refreshAppearance();
+                }
+            };
             prefs.registerOnSharedPreferenceChangeListener(settingsListener);
-            letterCase = prefs.getInt(KeyboardSettings.LETTER_CASE, KeyboardSettings.FOLLOW_SHIFT);
+            readAppearance(prefs);
         });
         installFeature("Host resource names", () -> {
             int recognized = HostResources.install(loader, ime.getResources());
@@ -225,13 +275,18 @@ public final class WeTypeModule extends XposedModule {
             installFeature("Host skin mode", () -> {
                 Method read = DrawHooks.method(skinManager, "l", boolean.class);
                 if (Modifier.isStatic(read.getModifiers())) darkSkin = read;
+                theme = new KeyboardTheme(this, skinManager);
+                theme.update(this, appearance.getTheme());
             });
         }
         // Every feature validates its own bridge. A moved Canvas method must not disable the window or View hooks.
         installFeature("View button effects", new ViewHooks(this)::install);
         installFeature("Live floating keyboard", () -> FloatingKeyboard.install(this, loader));
+        installFeature("Toolbar key appearance", () -> ToolbarAppearance.install(this, loader));
+        installFeature("Panel key appearance", () -> PanelKeys.install(this, loader));
         installFeature("Self-drawn keys", () -> new DrawHooks(this, loader).install());
         installFeature("Candidate highlight", () -> DrawHooks.installCandidateHighlight(this, loader));
+        installFeature("Candidate appearance", () -> CandidateAppearance.install(this, loader));
         installFeature("Clipboard swipe actions", () -> ClipboardRows.install(this));
         installFeature("Clipboard preview container", () -> ClipboardPreviewControls.install(loader));
         installFeature("Keyboard page transitions", () -> PageMotion.install(this, loader));

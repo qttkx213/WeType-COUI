@@ -33,6 +33,7 @@ final class CandidateGridBackdrop {
     private final Matrix deleteFit = new Matrix();
     private final Rect keyBounds = new Rect();
     private final RectF movingBounds = new RectF();
+    private KeyAppearance lastAppearance;
     private View list;
     private View key;
 
@@ -81,11 +82,13 @@ final class CandidateGridBackdrop {
         keyBounds.set(face.getBounds());
         if (keyBounds.isEmpty()) keyBounds.set(0, 0, key.getWidth(), key.getHeight());
         transform.reset();
+        KeyAppearance appearance = style.toolAppearance(key);
+        movingBounds.set(keyBounds);
+        KeyDrawing.resize(movingBounds, appearance);
         IconButtonMotion.Press press = style.motion().sample(key);
-        if (press != null) press.transform(transform, keyBounds.exactCenterX(), keyBounds.exactCenterY());
+        if (press != null) press.transform(transform, movingBounds.centerX(), movingBounds.centerY());
         if (press != null && press.overflows()) {
             transform.postConcat(KeyboardLayers.localToRoot(key, root, intoList));
-            movingBounds.set(keyBounds);
             transform.mapRect(movingBounds);
             transform.postTranslate(KeyboardLayers.horizontalShift(movingBounds, root.getWidth()), 0f);
             transform.postConcat(KeyboardLayers.localToRoot(root, list, intoList));
@@ -97,13 +100,18 @@ final class CandidateGridBackdrop {
         float inset = Math.min(ExpandedCandidatesKt.dp(key, 2), Math.min(centerX, centerY) / 2f);
         deleteFit.setScale(1f - inset / centerX, 1f - inset / centerY, centerX, centerY);
         transform.preConcat(deleteFit);
-        if (!rebound && lastBounds.equals(keyBounds) && lastTransform.equals(transform)) return;
+        if (!rebound && lastAppearance == appearance && lastBounds.equals(keyBounds)
+                && lastTransform.equals(transform)) return;
+        lastAppearance = appearance;
         lastBounds.set(keyBounds);
         lastTransform.set(transform);
         float density = key.getResources().getDisplayMetrics().density;
-        mask.set(style.material().outline(keyBounds.width(), keyBounds.height(),
-                KeySurface.radius(keyBounds.width(), keyBounds.height(), density)));
-        mask.offset(keyBounds.left, keyBounds.top);
+        movingBounds.set(keyBounds);
+        KeyDrawing.resize(movingBounds, appearance);
+        mask.set(style.material().outline(movingBounds.width(), movingBounds.height(),
+                KeySurface.radius(movingBounds.width(), movingBounds.height(), density, appearance),
+                KeySurface.weight(appearance)));
+        mask.offset(movingBounds.left, movingBounds.top);
         mask.transform(transform);
         list.invalidate();
     }
@@ -116,6 +124,7 @@ final class CandidateGridBackdrop {
         if (key != null) key.invalidate();
         list = null;
         key = null;
+        lastAppearance = null;
         words.discardDisplayList();
         blur.clear();
     }
@@ -157,7 +166,7 @@ final class CandidateGridBackdrop {
         try {
             Object result = null;
             if (key != null && canvas.isHardwareAccelerated()) {
-                drawBlurred(chain, view, canvas, width, height);
+                drawBlurred(chain, style, view, canvas, width, height);
             } else {
                 result = chain.proceed();
             }
@@ -168,7 +177,7 @@ final class CandidateGridBackdrop {
         }
     }
 
-    private void drawBlurred(XposedInterface.Chain chain, View view, Canvas canvas, int width, int height)
+    private void drawBlurred(XposedInterface.Chain chain, KeyboardStyle style, View view, Canvas canvas, int width, int height)
             throws Throwable {
         words.setPosition(0, 0, width, height);
         RecordingCanvas source = words.beginRecording();
@@ -177,8 +186,10 @@ final class CandidateGridBackdrop {
         } finally {
             words.endRecording();
         }
-        float radius = 10f * view.getResources().getDisplayMetrics().density;
-        if (!blur.draw(canvas, words, mask, width, height, radius, 1f, Color.TRANSPARENT)) {
+        // Keep the stock 10 dp at 50% for this key above the scrolling word grid.
+        float radius = 10f * view.getResources().getDisplayMetrics().density * style.appearance().getKeyBlur() / 50f;
+        if (!blur.draw(canvas, words, mask, width, height, radius, 1f, Color.TRANSPARENT,
+                style.material().pictureSource(view))) {
             canvas.drawRenderNode(words);
         }
     }

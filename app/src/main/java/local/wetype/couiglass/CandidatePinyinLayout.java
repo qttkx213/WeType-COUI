@@ -32,8 +32,10 @@ final class CandidatePinyinLayout {
     private int nativeRight;
     private int styledLeft;
     private int styledRight;
+    private float panelRadius;
 
-    boolean sync(View candidate) {
+    boolean sync(View candidate, float radius) {
+        panelRadius = radius;
         if (candidate == null || !(find(candidate, COMPOSITION_ROW) instanceof FrameLayout next)
                 || next.getParent() != candidate
                 || !(find(next, COMPOSITION_VIEWPORT) instanceof HorizontalScrollView scroll)
@@ -126,9 +128,8 @@ final class CandidatePinyinLayout {
                 ? params.getMarginStart() : -1;
     }
 
-    private static float topRadius(View candidate) {
-        // Same top corner as KeyboardBackdrop in the full-width candidate bar.
-        return Math.min(20f * candidate.getResources().getDisplayMetrics().density, candidate.getWidth() / 2f);
+    private float topRadius(View candidate) {
+        return Math.min(panelRadius, candidate.getWidth() / 2f);
     }
 
     private static boolean setHorizontalPadding(View view, int left, int right) {

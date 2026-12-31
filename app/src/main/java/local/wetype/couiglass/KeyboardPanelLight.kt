@@ -10,9 +10,11 @@ import android.os.Build
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import com.itos.coui.effect.CouiContour
+import kotlin.math.roundToInt
 
 /** COUI navigation capsule lighting on the IME's window outline. */
-internal class KeyboardPanelLight(private val density: Float, private val dark: Boolean) {
+internal class KeyboardPanelLight(private val density: Float, private val dark: Boolean,
+    private val invalidate: Runnable? = null) {
     // Keep a visible dark rim without bringing the broad inner glow back.
     private val rimScale = if (dark) .55f else 1f
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -25,16 +27,28 @@ internal class KeyboardPanelLight(private val density: Float, private val dark: 
     private var geometry: Geometry? = null
     private var shaderColor = 0
     private var failed = false
+    private var photo: PictureLayer? = null
 
     fun draw(canvas: Canvas, shape: Path, width: Int, height: Int, top: Float, bottomLeft: Float,
-        bottomRight: Float, color: Int) {
-        if (Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated && !failed) {
+        bottomRight: Float, color: Int, highlight: Int, picture: BoardPicture? = null, blur: Int = 0,
+        alpha: Int = 255) {
+        // Apply the blur before clipping the photo so neither the rim nor the grip softens.
+        val tint = if (picture != null && picture.enabled) {
+            val layer = photo ?: PictureLayer().also { photo = it }
+            if (layer.draw(canvas, shape, width, height, picture, PictureGlass.radius(blur, density), alpha, invalidate))
+                PictureLayer.wash(color, dark)
+            else color
+        } else {
+            photo = null
+            color
+        }
+        if (highlight > 0 && Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated && !failed) {
             try {
-                val next = Geometry(width.toFloat(), height.toFloat(), top, bottomLeft, bottomRight)
-                if (geometry != next || shaderColor != color) {
-                    updateShaders(next, color)
+                val next = Geometry(width.toFloat(), height.toFloat(), top, bottomLeft, bottomRight, highlight)
+                if (geometry != next || shaderColor != tint) {
+                    updateShaders(next, tint)
                     geometry = next
-                    shaderColor = color
+                    shaderColor = tint
                 }
                 drawLit(canvas, shape, next)
                 return
@@ -45,14 +59,18 @@ internal class KeyboardPanelLight(private val density: Float, private val dark: 
             }
         }
         fill.shader = null
-        fill.color = color
+        fill.color = tint
         canvas.drawPath(shape, fill)
-        drawFallback(canvas, shape, width.toFloat(), height.toFloat(), color ushr 24)
+        if (highlight > 0) drawFallback(canvas, shape, width.toFloat(), height.toFloat(), tint ushr 24, highlight)
     }
 
     private fun updateShaders(bounds: Geometry, color: Int) {
-        val inner = if (dark) 0f else .12f
-        val line = if (dark) .86f else .31f
+        // COUI accepts only 0..1 for each alpha. Carry any extra gain into the inner glow
+        // and edge strengths instead of saturating the light theme at 161%.
+        val strength = .62f * rimScale * (bounds.highlight / 100f)
+        val gain = strength.coerceAtLeast(1f)
+        val inner = if (dark) 0f else .12f * gain
+        val line = (if (dark) .86f else .31f) * gain
         val surface = Color(color)
         val radii = floatArrayOf(bounds.top, bounds.bottomLeft, bounds.bottomRight)
         for (index in radii.indices) {
@@ -64,7 +82,7 @@ internal class KeyboardPanelLight(private val density: Float, private val dark: 
             val contour = contours[index] ?: CouiContour(floating = true).also { contours[index] = it }
             // The full keyboard uses gentler light than the much smaller navigation capsule.
             shaders[index] = contour.shader(Size(bounds.width, bounds.height), density, radii[index],
-                2f, surface, inner, line, .62f * rimScale)
+                2f, surface, inner, line, strength.coerceAtMost(1f))
         }
     }
 
@@ -91,9 +109,10 @@ internal class KeyboardPanelLight(private val density: Float, private val dark: 
         canvas.restoreToCount(saved)
     }
 
-    private fun drawFallback(canvas: Canvas, shape: Path, width: Float, height: Float, alpha: Int) {
+    private fun drawFallback(canvas: Canvas, shape: Path, width: Float, height: Float, alpha: Int, highlight: Int) {
+        fun white(base: Int) = ((base * highlight / 100f).roundToInt() shl 24) or 0xffffff
         edge.shader = LinearGradient(width * .12f, 0f, width * .88f, height,
-            intArrayOf(0x35FFFFFF, 0x09FFFFFF, 0x2BFFFFFF), floatArrayOf(0f, .52f, 1f), Shader.TileMode.CLAMP)
+            intArrayOf(white(0x35), white(0x09), white(0x2b)), floatArrayOf(0f, .52f, 1f), Shader.TileMode.CLAMP)
         edge.alpha = (alpha * rimScale).toInt()
         val saved = canvas.save()
         canvas.clipPath(shape)
@@ -102,5 +121,5 @@ internal class KeyboardPanelLight(private val density: Float, private val dark: 
     }
 
     private data class Geometry(val width: Float, val height: Float, val top: Float, val bottomLeft: Float,
-        val bottomRight: Float)
+        val bottomRight: Float, val highlight: Int)
 }

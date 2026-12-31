@@ -14,14 +14,15 @@ import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
 /** Draws COUI behind WeType's existing tabs and forwards committed drags as native clicks. */
-internal class SegmentedTabs(private val style: KeyboardStyle, tabs: ViewGroup) : Drawable() {
+internal class SegmentedTabs(private val style: KeyboardStyle, tabs: ViewGroup) : Drawable(), PanelParts.Track {
+    override val part = if (tabs.hostId == KeyboardStyle.CANDIDATE_TABS) PanelParts.WORDS else PanelParts.CLIP
     private val owner = WeakReference(tabs)
     private val inset = 3f * tabs.resources.displayMetrics.density
     private val track = RectF()
     private val motionBounds = Rect()
     private val segment = CouiSegmentButton(tabs, ::invalidateSelf)
     private var drawableAlpha = 255
-    val outlineRadius get() = segment.outerRadius
+    val outlineRadius get() = segment.outlineRadius(style)
 
     override fun draw(canvas: Canvas) {
         val group = owner.get() ?: return

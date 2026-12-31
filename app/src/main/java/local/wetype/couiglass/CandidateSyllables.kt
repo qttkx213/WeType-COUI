@@ -1,6 +1,7 @@
 package local.wetype.couiglass
 
 import android.graphics.Canvas
+import android.graphics.RectF
 import android.graphics.drawable.InsetDrawable
 import android.view.Gravity
 import android.view.MotionEvent
@@ -33,6 +34,7 @@ internal class CandidateSyllables(
     ).getMethod("R", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
     private val chinese = list.resources.configuration.locales[0].language == "zh"
     private val surface = ButtonBackground(style, list, null)
+    private val rail = RectF()
     private val position = SelectionSpring(::invalidateFace)
     private val previewAlpha = SelectionSpring(::invalidateFace)
     private var center = 0f
@@ -62,6 +64,7 @@ internal class CandidateSyllables(
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     private val next = PageKey(list).apply {
+        tag = CandidateAppearance.NEXT
         isFocusable = true
         addView(nextLabel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
@@ -69,27 +72,28 @@ internal class CandidateSyllables(
         setOnClickListener { page() }
     }
     private val nextTouch = CandidateKeyTouch(style, next)
-    val face: InsetDrawable = object : InsetDrawable(surface, gap) {
+    val face: InsetDrawable = object : InsetDrawable(surface, gap), CandidateAppearance.SyllableTrack {
         override fun draw(canvas: Canvas) {
-            val bounds = surface.bounds
-            val left = bounds.left
-            val top = bounds.top
-            val right = bounds.right
-            val bottom = bounds.bottom
-            if (left >= right || top >= bottom || !hasRows) return
+            if (surface.bounds.isEmpty || !hasRows) return
             super.draw(canvas)
 
-            val alpha = (previewAlpha.value.coerceIn(0f, 1f) * 255f).roundToInt()
-            val inset = minOf(2f * density, (right - left) / 8f, (bottom - top) / 8f, rowHeight / 8f)
-            val height = (rowHeight - 2f * inset).coerceIn(0f, bottom - top - 2f * inset)
+            val key = style.toolAppearance(list)
+            rail.set(surface.bounds)
+            KeyDrawing.resize(rail, key)
+            val alpha = (previewAlpha.value.coerceIn(0f, 1f) * 255f * (key.opacity ?: 100) / 100f).roundToInt()
+            val inset = minOf(2f * density, rail.width() / 8f, rail.height() / 8f, rowHeight / 8f)
+            val height = (rowHeight - 2f * inset).coerceIn(0f, rail.height() - 2f * inset)
             if (alpha == 0 || height <= 0f) return
-            val y = (position.value - height / 2f).coerceIn(top + inset, bottom - inset - height)
-            val width = right - left - 2f * inset
-            val radius = (KeySurface.radius((right - left).toFloat(), (bottom - top).toFloat(), density) - inset)
+            val minY = rail.top + inset
+            val centerY = position.value + rail.centerY() - surface.bounds.exactCenterY()
+            val y = (centerY - height / 2f).coerceIn(minY, maxOf(minY, rail.bottom - inset - height))
+            val width = rail.width() - 2f * inset
+            val radius = (KeySurface.radius(rail.width(), rail.height(), density, key) - inset)
                 .coerceIn(0f, minOf(width, height) / 2f)
             val dark = style.dark()
-            style.material().draw(canvas, left + inset, y, right - inset, y + height, density, radius,
-                CouiGlass.indicator(dark, alpha), alpha, false, dark, null)
+            style.material().at(null).draw(canvas, rail.left + inset, y, rail.right - inset, y + height, density, radius,
+                KeySurface.weight(key), key.selectionColor()?.let { CouiPalette.fade(it, alpha) }
+                    ?: style.material().selectedColor(dark, alpha), alpha, false, dark, null, key.highlight)
         }
     }
 

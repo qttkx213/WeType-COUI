@@ -8,6 +8,58 @@ import org.junit.Test
 class ToolbarPagerTest {
     private val steps = ToolbarPageSteps()
 
+    @Test fun upwardDragDoesNotPageOrBecomeATapOnReturn() {
+        val gesture = IndicatorGesture(12f)
+        gesture.begin(540f, 2210f)
+        assertTrue(gesture.tap)
+        assertFalse(gesture.move(540f, 320f))
+        assertFalse(gesture.paging)
+        assertFalse(gesture.tap)
+        assertFalse(gesture.move(549f, 2211f))
+        assertFalse(gesture.tap)
+        assertFalse(gesture.paging)
+    }
+
+    @Test fun verticalFirstCanBecomeAHorizontallyControlledDrag() {
+        val gesture = IndicatorGesture(12f)
+        gesture.begin(540f, 2210f)
+        assertFalse(gesture.move(544f, 1200f))
+        assertTrue(gesture.move(580f, 800f))
+        assertTrue(gesture.paging)
+        steps.aim(1, adjacent = true)
+        steps.dragTo(1 + gesture.dx / 36f, 3)
+        assertEquals(2, next(1, dragging = gesture.paging))
+        assertFalse(gesture.move(492f, 2250f))
+        steps.dragTo(1 + gesture.dx / 36f, 3)
+        assertEquals(1, next(2, dragging = gesture.paging))
+        assertEquals(0, next(1, dragging = gesture.paging))
+    }
+
+    @Test fun draggingHorizontallyThenUpKeepsOneGestureUntilRelease() {
+        val gesture = IndicatorGesture(12f)
+        gesture.begin(540f, 2210f)
+        assertTrue(gesture.move(760f, 2210f))
+        assertFalse(gesture.move(760f, 260f))
+        assertTrue(gesture.paging)
+        assertEquals(220f, gesture.dx, 0f)
+        assertFalse(gesture.tap)
+        gesture.reset()
+        assertFalse(gesture.tap)
+        assertFalse(gesture.paging)
+        gesture.begin(504f, 2210f)
+        assertFalse(gesture.move(504f, 2212f))
+        assertTrue(gesture.tap)
+    }
+
+    @Test fun capsuleCanLeaveItsOldHitBoxAndStopsOnlyAtKeyboardEdge() {
+        // A 48 dp hit area at 3x ends 72 px above the resting center.
+        // An 84 px capsule moved by 52 px crosses that edge but remains inside the IME.
+        assertEquals(0f, indicatorCorrection(730f - 52f - 42f, 730f - 52f + 42f, 920), 0f)
+        assertEquals(0f, indicatorCorrection(490f, 695f, 1080), 0f)
+        assertEquals(9.5f, indicatorCorrection(-9.5f, 80.5f, 920), 0f)
+        assertEquals(-12f, indicatorCorrection(827f, 932f, 920), 0f)
+    }
+
     @Test fun fastDragWaitsForEveryWholePage() {
         steps.aim(0, adjacent = true)
         steps.dragTo(5f, count = 4)
@@ -42,6 +94,26 @@ class ToolbarPagerTest {
         steps.aim(3, adjacent = false)
         assertEquals(1, next(1, centered = false))
         assertEquals(3, next(1))
+    }
+
+    @Test fun snapTimingMatchesTheFunctionPagerAt480Dpi() {
+        // Half-page idle correction, short/long PagerSnapHelper flings and a one-dot tap.
+        assertEquals(450, ToolbarSnap.DRAG.duration(540, 1080, 480))
+        assertEquals(149, ToolbarSnap.FLING.duration(-240, 1080, 480))
+        assertEquals(298, ToolbarSnap.FLING.duration(960, 1080, 480))
+        assertEquals(170, ToolbarSnap.INDICATOR.duration(1080, 1080, 480))
+        assertEquals(170, ToolbarSnap.INDICATOR.duration(-720, 720, 320))
+        for (snap in ToolbarSnap.entries) assertEquals(0, snap.duration(0, 1080, 480))
+    }
+
+    @Test fun idleCorrectionIsQuinticWhileFlingAndDotsDecelerate() {
+        assertEquals(.96875f, ToolbarSnap.DRAG.getInterpolation(.5f), 0f)
+        assertEquals(.75f, ToolbarSnap.FLING.getInterpolation(.5f), 0f)
+        assertEquals(.75f, ToolbarSnap.INDICATOR.getInterpolation(.5f), 0f)
+        for (snap in ToolbarSnap.entries) {
+            assertEquals(0f, snap.getInterpolation(0f), 0f)
+            assertEquals(1f, snap.getInterpolation(1f), 0f)
+        }
     }
 
     @Test fun editorUsesFourEqualCardsPerRow() {

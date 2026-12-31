@@ -36,6 +36,11 @@ Windows 也可运行 `build.ps1`。该脚本默认使用仓库旁边的 `Android
 | `WeTypeModule.java` | LSPosed 入口、输入法窗口生命周期及应用窗口模糊和动画兼容 |
 | `HostResources.java`、`HostMembers.java` | 按资源名和方法签名匹配输入法内部接口 |
 | `ModuleSettings.kt`、`KeyboardRuntime.kt`、`HotUpdateBlocker.java` | 桌面与 LSPosed 设置、键盘状态和 RFix 热补丁拦截 |
+| `ModuleUpdateCheck.kt`、`ModuleRelease.kt` | 手动检查 GitHub 正式版，核对版本号和 APK 下载链接 |
+| `KeyboardAppearance.kt`、`BoardPages.kt`、`BoardAppearance.kt`、`BoardPreview.kt` | 键盘自定义页面、键位、样式继承与预览 |
+| `KeyboardBackup.kt`、`AppearanceSlots.kt` | 配置文件导入导出和槽位管理 |
+| `DynamicColorActivity.kt`、`ImageSwatches.kt`、`BoardTones.kt` | 取色设置、图片取色和深浅色配色 |
+| `BoardPicture.kt`、`PictureGlass.kt`、`PictureLayer.kt` | 自定义底图和分层模糊 |
 | `KeyboardStyle.java`、`KeyboardBackdrop.java`、`KeyboardPanelLight.kt` | 材质挂载、系统底板模糊和轮廓光 |
 | `IconButtonMotion.kt`、`DrawHooks.java`、`KeyboardLayers.java` | 触摸反馈、自绘键接入和拖起组件绘制 |
 | `CouiBackdropBlur.java`、`CandidateGridBackdrop.java` | 同窗采样和展开候选删除键模糊 |
@@ -48,6 +53,8 @@ Windows 也可运行 `build.ps1`。该脚本默认使用仓库旁边的 `Android
 
 ## 验收
 
+- 用测试底图将背景模糊度设为 0%，切换全局按键模糊度，核对键面与键缝。切换深浅色和动态取色，长按滑选时检查选中块覆盖的字色。
+- 修改一个按键并导出配置，导入空槽位后重命名、切换并重新打开，核对图片、按键和预览。用测试图片，避免在配置文件里带入个人内容。
 - 在 ColorOS 17 用目标输入法测深浅色、按键回弹、候选左栏、复制预览四向拖动、符号栏触边和工具页进退。检查功能页开合时表头和两侧按钮是否完整，主键盘的页面是否直接切换。
 - 在候选、剪贴板和常用语列表的边缘停在半行，检查文字与键面同步渐隐、完整行清晰。横滑长文字和侧滑菜单，检查滚动与点击。
 - 临时关闭系统模糊，检查键盘底色、圆角和文字对比度。关闭系统动画时，检查一步切换和手指跟手。检查完成后恢复设备设置。

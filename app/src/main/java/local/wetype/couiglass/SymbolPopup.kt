@@ -5,7 +5,6 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -27,16 +26,63 @@ import kotlin.math.PI
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+internal fun symbolDurationMillis(nanos: Long, bubble: Boolean): Long =
+    (nanos / if (bubble) 3_500_000L else 1_000_000L).coerceAtLeast(1)
+
+// Uniformly reduce the glyph and material; SymbolMenu sizes the plate in pre-scale coordinates.
+internal const val LETTER_CONTENT_SCALE = .90f
+
+internal fun bubblePreviewScale(progress: Float): Float = .92f + .08f * progress.coerceIn(0f, 1f)
+
+/** The host may repeatedly hide and show an upper-slide hint before releasing its view.
+ * Only the final unmount owns the disposal callback, even when a fade is already running. */
+internal class PopupExit {
+    private var dismiss: Runnable? = null
+    val closing get() = dismiss != null
+    var fading = false
+        private set
+
+    fun begin(onDismiss: Runnable?): Boolean {
+        if (closing) return false
+        dismiss = onDismiss
+        if (fading) return false
+        fading = true
+        return true
+    }
+
+    fun reopen(): Boolean {
+        if (closing) return false
+        fading = false
+        return true
+    }
+
+    fun finish() {
+        if (!fading) return
+        fading = false
+        dismiss?.run()
+    }
+}
+
+internal fun symbolHitX(screenX: Float, screenLeft: Float, drawnWidth: Float, left: Float, width: Float): Float =
+    left + (screenX - screenLeft) * width / drawnWidth
+
 /** Shares the popup's visual transform with the keyboard backdrop, while touch uses its laid-out bounds. */
 internal class SymbolPopup(
     private val root: View,
     val view: View,
     private val sourceKey: Rect,
-    private val facePath: () -> Path?,
+    private val outline: (Int) -> Path?,
     private val overlayHost: ViewGroup? = null,
+    val bubble: Boolean = false,
 ) {
-    constructor(root: View, view: View, body: View, sourceKey: Rect) :
-        this(root, view, sourceKey, { SymbolMenu.face(body) }, view.parent as ViewGroup)
+    constructor(root: View, view: View, body: View, sourceKey: Rect, bubble: Boolean) :
+        this(root, view, sourceKey, { SymbolMenu.face(body, it) }, view.parent as ViewGroup, bubble)
+
+    val previewWidth = if (bubble) sourceKey.width() else 0
+    val highlight = if (bubble || overlayHost == null) null else MenuHighlight()
+    var fixedRows: SymbolMenu.MenuLayout? = null
+    private val appearance = if (overlayHost != null) SymbolMenu.appearance(view) else null
+    private fun facePath() = outline(previewWidth)
 
     private val location = IntArray(2)
     private val pivot = FloatArray(2)
@@ -76,22 +122,35 @@ internal class SymbolPopup(
         view.invalidate()
     }
 
-    var closing = false
-        private set
+    private val exit = PopupExit()
+    val closing get() = exit.closing
+    val displaying get() = exit.fading || view.isShown
+    val blurRadius = popupBlurRadius(appearance, density)
     private var scale = 0f
     var opacity = 0f
         private set
 
-    fun open() = animate(true) {}
+    fun open() {
+        if (!exit.reopen()) return
+        exitFace = null
+        frame = null
+        animate(true) {}
+    }
 
-    fun close(onEnd: Runnable) {
-        if (closing) return
-        closing = true
+    // A remount replaces the overlay even when the same key is tapped again mid-fade.
+    fun resumeBubble(previous: SymbolPopup) {
+        if (!previous.bubble || previous.sourceKey != sourceKey) return
+        scale = previous.scale
+        opacity = previous.opacity
+    }
+
+    fun close(onEnd: Runnable?) {
+        if (!exit.begin(onEnd)) return
         val face = facePath()
         // The stroke row is merely INVISIBLE on fold and keeps its children for the exit frame.
         if (!ValueAnimator.areAnimatorsEnabled() || opacity <= 0f || face == null ||
             (overlayHost != null && !view.isShown) || !locate(face)) {
-            onEnd.run()
+            finishFade()
             return
         }
         exitFace = Path(face)
@@ -107,13 +166,30 @@ internal class SymbolPopup(
         } finally {
             drawing = false
         }
-        if (frame == null) onEnd.run() else animate(false, onEnd)
+        if (frame == null) finishFade() else animate(false) { finishFade() }
     }
 
-    fun dispose() {
+    private fun finishFade() {
+        // A hide before the first measured frame has no bitmap. Its interrupted
+        // opening animator must not advance in the background during the hidden interval.
+        stopAnimation()
+        opacity = 0f
+        scale = 0f
+        frame = null
+        exitFace = null
+        exit.finish()
+        invalidate()
+    }
+
+    private fun stopAnimation() {
         animator?.removeAllListeners()
         animator?.cancel()
         animator = null
+    }
+
+    fun dispose() {
+        fixedRows = null
+        stopAnimation()
         motion.clear()
         overlayHost?.overlay?.remove(overlay)
         view.outlineProvider = oldOutline
@@ -129,7 +205,7 @@ internal class SymbolPopup(
     }
 
     fun observeTouch(source: View, event: MotionEvent, index: Int) {
-        if (closing) return
+        if (closing || bubble) return
         val active = motion.sample(view)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
@@ -153,8 +229,8 @@ internal class SymbolPopup(
     }
 
     fun addBackdrop(path: Path) {
-        if (opacity <= 0f || scale <= 0f) return
-        val face = (if (closing) exitFace else facePath()) ?: return
+        if (opacity <= 0f || scale <= 0f || appearance?.opacity == 0) return
+        val face = (exitFace ?: facePath()) ?: return
         if (!locate(face)) return
         KeyboardLayers.localToRoot(host, root, inRoot)
         inRoot.preConcat(toHost)
@@ -167,14 +243,19 @@ internal class SymbolPopup(
         return if (drawing || softwareStroke) chain.proceed() else null
     }
 
+    fun drawChildren(chain: XposedInterface.Chain): Any? {
+        val mask = highlight ?: return chain.proceed()
+        return mask.draw(chain.getArg(0) as Canvas) { chain.proceed() }
+    }
+
     fun drawPopup(canvas: Canvas) {
-        if (opacity <= 0f || scale <= 0f || !root.isShown || (!closing && !view.isShown)) return
-        val face = (if (closing) exitFace else facePath()) ?: return
+        if (opacity <= 0f || scale <= 0f || !root.isShown || !displaying) return
+        val face = (exitFace ?: facePath()) ?: return
         if (!locate(face)) return
         val saved = canvas.save()
         try {
             canvas.concat(toHost)
-            drawShadow(canvas, face)
+            drawPopupShadow(canvas, face, shadow, density, opacity, appearance)
             canvas.clipPath(face)
             val image = frame
             if (image != null) {
@@ -200,51 +281,76 @@ internal class SymbolPopup(
         try { view.draw(canvas) } finally { drawing = false }
     }
 
-    private fun drawShadow(canvas: Canvas, face: Path) {
-        val saved = canvas.save()
-        canvas.clipOutPath(face)
-        shadow.color = Color.BLACK
-        shadow.setShadowLayer(6f * density, 0f, 2f * density,
-            Color.argb((64f * opacity).roundToInt(), 0, 0, 0))
-        canvas.drawPath(face, shadow)
-        canvas.restoreToCount(saved)
+    /** Invert only the final viewport fit. Opening and rubber-band motion must not move hit targets. */
+    fun hitX(screenX: Float): Float {
+        val face = if (closing) null else facePath()
+        if (face != null && locate(face, settled = true) && projected.width() > 0f) {
+            host.getLocationOnScreen(location)
+            return symbolHitX(screenX, location[0] + projected.left, projected.width(), bounds.left, bounds.width())
+        }
+        view.getLocationOnScreen(location)
+        return screenX - location[0]
     }
 
-    private fun locate(face: Path): Boolean {
+    private fun locate(face: Path, settled: Boolean = false): Boolean {
         // The overlay's parent can draw above the keyboard root and below it for recall.
         if (!host.getLocalVisibleRect(viewport)) return false
-        if (!closing || exitFace == null) {
+        if (exitFace == null) {
             face.computeBounds(bounds, true)
-            val press = motion.sample(view)
+            val press = if (settled) null else motion.sample(view)
             if (press == null) drag.reset()
             else press.transform(drag, bounds.centerX(), bounds.centerY())
             KeyboardLayers.localToRoot(view, host, base)
-            host.getLocationInWindow(location)
-            val x = sourceKey.exactCenterX() - location[0]
-            val y = sourceKey.exactCenterY() - location[1]
-            host.getLocationOnScreen(location)
-            pivot[0] = x + location[0]
-            pivot[1] = y + location[1]
-            toHost.reset()
-            host.transformMatrixToLocal(toHost)
-            toHost.mapPoints(pivot)
+            // Menu keys are already in the overlay parent's space. CandidateStrokes supplies window bounds.
+            pivot[0] = sourceKey.exactCenterX()
+            pivot[1] = sourceKey.exactCenterY()
+            if (overlayHost == null) {
+                host.getLocationInWindow(location)
+                pivot[0] -= location[0]
+                pivot[1] -= location[1]
+                host.getLocationOnScreen(location)
+                pivot[0] += location[0]
+                pivot[1] += location[1]
+                toHost.reset()
+                host.transformMatrixToLocal(toHost)
+                toHost.mapPoints(pivot)
+            }
         }
         toHost.set(base)
         toHost.preConcat(drag)
         toHost.mapRect(projected, bounds)
-        val fit = minOf(scale, viewport.width() / projected.width().coerceAtLeast(1f),
+        // The host may have shifted Q/P inward to fit its much wider stock preview.
+        if (bubble) {
+            toHost.postTranslate(pivot[0] - projected.centerX(), 0f)
+            toHost.postScale(LETTER_CONTENT_SCALE, LETTER_CONTENT_SCALE, pivot[0], projected.centerY())
+            toHost.mapRect(projected, bounds)
+        }
+        // Anchor the near edge of the plate and the triggering key's X. This same
+        // transform drives the live image, exit frame, blur mask and inverse hit map.
+        if (appearance != null && appearance.size != 100) {
+            val size = appearance.size / 100f
+            val edge = if (projected.centerY() < pivot[1]) projected.bottom else projected.top
+            toHost.postScale(size, size, pivot[0].coerceIn(projected.left, projected.right), edge)
+            toHost.mapRect(projected, bounds)
+        }
+        val fit = minOf(if (settled || bubble) 1f else scale, viewport.width() / projected.width().coerceAtLeast(1f),
             viewport.height() / projected.height().coerceAtLeast(1f))
         toHost.postScale(fit, fit, pivot[0], pivot[1])
         toHost.mapRect(projected, bounds)
         val dx = maxOf(0f, viewport.left - projected.left) - maxOf(0f, projected.right - viewport.right)
         val dy = maxOf(0f, viewport.top - projected.top) - maxOf(0f, projected.bottom - viewport.bottom)
         toHost.postTranslate(dx, dy)
+        projected.offset(dx, dy)
+        // Fit the full bubble first so its center stays fixed even at the viewport edges.
+        if (bubble && !settled) {
+            val zoom = bubblePreviewScale(scale)
+            toHost.postScale(zoom, zoom, projected.centerX(), projected.centerY())
+        }
         return true
     }
 
     private fun animate(open: Boolean, end: Runnable) {
-        animator?.removeAllListeners()
-        animator?.cancel()
+        stopAnimation()
         val target = if (open) 1f else 0f
         if (!ValueAnimator.areAnimatorsEnabled()) {
             scale = target
@@ -259,7 +365,8 @@ internal class SymbolPopup(
         val fade = if (open) openAlpha else closeAlpha
         val nanos = max(size.getDurationNanos(firstScale, target, 0f), fade.getDurationNanos(firstAlpha, target, 0f))
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = (nanos / 1_000_000L).coerceAtLeast(1)
+            // Shorten both fades for every tap preview, retaining the full spring curve.
+            duration = symbolDurationMillis(nanos, bubble)
             interpolator = LinearInterpolator()
             addUpdateListener {
                 val time = (it.animatedFraction.toDouble() * nanos).toLong()

@@ -33,6 +33,7 @@ final class FloatingKeyboard implements View.OnAttachStateChangeListener, ViewTr
     private boolean dragging;
     private boolean previewDark;
     private boolean previewBlur;
+    private BoardAppearance previewAppearance;
 
     private FloatingKeyboard(KeyboardStyle style, View frame, View content, View grip, View body) {
         this.style = style;
@@ -159,11 +160,13 @@ final class FloatingKeyboard implements View.OnAttachStateChangeListener, ViewTr
         if (content.getWidth() <= 0 || content.getHeight() <= 0) return;
         WindowManager manager = body.getContext().getSystemService(WindowManager.class);
         boolean blur = manager != null && manager.isCrossWindowBlurEnabled();
-        if (preview == null || preview.needsRepair() || previewDark != style.dark() || previewBlur != blur) {
+        if (preview == null || preview.needsRepair() || previewDark != style.dark() || previewBlur != blur
+                || previewAppearance != style.appearance()) {
             if (preview == null) preview = new KeyboardBackdrop(null, body);
             previewDark = style.dark();
             previewBlur = blur;
-            preview.apply(previewDark, blur, null);
+            previewAppearance = style.appearance();
+            preview.apply(previewDark, blur, null, previewAppearance);
         }
         // The host captures ImeRootView (not the grip or panel) in ARGB_8888, then marks
         // each new image opaque. Preserve its transparent pixels over the preview's own glass.

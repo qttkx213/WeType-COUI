@@ -53,6 +53,7 @@ final class ClipboardPreviewControls {
     private float downX;
     private float downY;
     private int touchSlop;
+    private boolean pressOnly;
     private boolean canceledClick;
     private boolean dispatchingCancel;
     private ImageView arrow;
@@ -266,8 +267,8 @@ final class ClipboardPreviewControls {
             Drawable original = view.getBackground();
             TrackButton button = buttons.get(view);
             if (button != null && original == button.face()) continue;
-            // Lift every track button (preview text, multi-clip entry, lone clipboard icon) so a drag draws unclipped at the root.
-            ButtonBackground face = new ButtonBackground(style, view, original);
+            // Text stays in the horizontal track; only the separate entry and icon can lift.
+            ButtonBackground face = new ButtonBackground(style, view, original, !(view instanceof TextView));
             buttons.put(view, new TrackButton(original, face));
             KeyboardStyle.setBackground(view, face);
         }
@@ -294,7 +295,7 @@ final class ClipboardPreviewControls {
     // Both the lifted render node and its blur mask use this root-space correction.
     boolean fitLiftedPreview(View view, View root, RectF bounds, Matrix correction) {
         TrackButton button = buttons.get(view);
-        if (track == null || button == null || !button.face().liftMotion || bounds.isEmpty()) return false;
+        if (track == null || button == null || button.pressOnly() || bounds.isEmpty()) return false;
 
         float right = root.getWidth();
         float bottom = root.getHeight();
@@ -338,15 +339,13 @@ final class ClipboardPreviewControls {
         int action = event.getActionMasked();
         if (view == touchTarget && action != MotionEvent.ACTION_DOWN) {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL && !dispatchingCancel) {
-                if (action == MotionEvent.ACTION_CANCEL) {
-                    IconButtonMotion.Press press = style.motion().sample(touchFace);
-                    if (press != null && press.getPointerId() >= 0) press.release(null);
-                }
+                if (pressOnly || action == MotionEvent.ACTION_CANCEL) releasePress();
                 touchTarget = null;
                 touchFace = null;
             } else if (!canceledClick && (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_MOVE
-                    && (Math.abs(event.getRawX() - downX) > touchSlop || Math.abs(event.getRawY() - downY) > touchSlop))) {
-                // Cancel the native click while the root keeps feeding the real gesture to the spring.
+                    && beyondSlop(event.getRawX() - downX, event.getRawY() - downY, touchSlop, pressOnly))) {
+                // Vertical moves and extra pointers may not be intercepted by the scroll view.
+                if (pressOnly) releasePress();
                 MotionEvent cancel = MotionEvent.obtain(event);
                 canceledClick = true;
                 dispatchingCancel = true;
@@ -371,11 +370,25 @@ final class ClipboardPreviewControls {
             downY = event.getRawY();
             touchSlop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
             canceledClick = false;
-            view.getParent().requestDisallowInterceptTouchEvent(true);
-            touchBounds.set(0, 0, face.getWidth(), face.getHeight());
-            style.motion().down(root, face, touchBounds, event, 0);
+            pressOnly = button.pressOnly();
+            if (!pressOnly) view.getParent().requestDisallowInterceptTouchEvent(true);
+            if (!pressOnly || !face.getLocalVisibleRect(touchBounds)) {
+                touchBounds.set(0, 0, face.getWidth(), face.getHeight());
+            }
+            // Only root-owned presses receive drag updates. Leave the real stream to the track.
+            style.motion().down(pressOnly ? face : root, face, touchBounds, event, 0);
         }
         return true;
+    }
+
+    private void releasePress() {
+        IconButtonMotion.Press press = style.motion().sample(touchFace);
+        if (press != null && press.getPointerId() >= 0) press.release(null);
+    }
+
+    static boolean beyondSlop(float dx, float dy, int slop, boolean pressOnly) {
+        if (pressOnly) return dx * dx + dy * dy > slop * slop;
+        return Math.abs(dx) > slop || Math.abs(dy) > slop;
     }
 
     private ImageView findArrow(HorizontalScrollView scroll) {
@@ -442,12 +455,14 @@ final class ClipboardPreviewControls {
         if (touchFace == view) {
             touchTarget = null;
             touchFace = null;
-            track.requestDisallowInterceptTouchEvent(false);
+            if (!pressOnly) track.requestDisallowInterceptTouchEvent(false);
         }
         style.motion().cancelUnder(view);
         if (view.getBackground() == button.face()) KeyboardStyle.setBackground(view, button.original());
     }
 
     private record IconMargin(View view, LinearLayout.LayoutParams layout, int original, int applied) {}
-    private record TrackButton(Drawable original, ButtonBackground face) {}
+    private record TrackButton(Drawable original, ButtonBackground face) {
+        boolean pressOnly() { return !face.liftMotion; }
+    }
 }

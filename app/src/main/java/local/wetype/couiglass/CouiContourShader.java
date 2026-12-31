@@ -12,8 +12,8 @@ import android.graphics.RuntimeShader;
 final class CouiContourShader {
     private CouiContourShader() {}
 
-    static RuntimeShader create(float width, float height, float radius, float density,
-                                int fill, boolean dark) {
+    static RuntimeShader create(float width, float height, float radius, float weight, float density,
+                                int fill, boolean dark, int highlight) {
         RuntimeShader shader = new RuntimeShader(SOURCE);
         float x = width / 2f;
         float y = height / 2f;
@@ -23,25 +23,25 @@ final class CouiContourShader {
         float fadeScale = !circle && !dark ? 1.15f : 1f;
         float[] glow = innerGlow(x, y, radius, glowAlpha, circle, fadeScale);
         float[] shadowShape = new float[24];
-        System.arraycopy(shape(glow[16], glow[17], glow[18]), 0, shadowShape, 0, 12);
-        System.arraycopy(shape(x, y, glow[20]), 0, shadowShape, 12, 12);
+        System.arraycopy(shape(glow[16], glow[17], glow[18], weight), 0, shadowShape, 0, 12);
+        System.arraycopy(shape(x, y, glow[20], weight), 0, shadowShape, 12, 12);
 
         shader.setFloatUniform("uSurfaceColor", Color.red(fill) / 255f, Color.green(fill) / 255f,
                 Color.blue(fill) / 255f, Color.alpha(fill) / 255f);
-        shader.setFloatUniform("uEffectAlpha", 1f);
-        shader.setFloatUniform("u_commonArray", new float[]{x, y, 0f, 0f, x, y, radius, CouiCorners.WEIGHT});
-        shader.setFloatUniform("u_baseShapeCtxArray", shape(x, y, radius));
+        shader.setFloatUniform("uEffectAlpha", highlight / 100f);
+        shader.setFloatUniform("u_commonArray", new float[]{x, y, 0f, 0f, x, y, radius, weight});
+        shader.setFloatUniform("u_baseShapeCtxArray", shape(x, y, radius, weight));
         shader.setFloatUniform("u_edgeArray", edge(x, y, (circle ? 1.9f : 2.2f) * density, edgeAlpha, circle));
         shader.setFloatUniform("u_shadowArray", glow);
         shader.setFloatUniform("u_shadowShapeCtxArray", shadowShape);
         return shader;
     }
 
-    private static float[] shape(float x, float y, float radius) {
+    private static float[] shape(float x, float y, float radius, float weight) {
         float smaller = Math.min(x, y);
         float larger = Math.max(x, y);
         float band = smaller / 80f * 70f;
-        return new float[]{x, y, CouiCorners.WEIGHT, radius, x < y ? 1f : 0f, larger, smaller, larger - smaller,
+        return new float[]{x, y, weight, radius, x < y ? 1f : 0f, larger, smaller, larger - smaller,
                 smaller / 80f * 26.6f, band, smaller / 80f * 60f, Math.max(band, 4f)};
     }
 
@@ -266,6 +266,7 @@ final class CouiContourShader {
             else return max(q.x, q.y) - r;
             }
             float smoothSdfD(float2 p, ShapeCtx ctx, inout float aaFactor){
+            if (ctx.r <= EPS) return RBox(p, ctx.halfSize, 0.0);
             float rectSdf = 0.0;
             float cornerZone = 0.0;
             float2 qRect = float2(0.0, 0.0);
@@ -465,7 +466,7 @@ final class CouiContourShader {
                 if (dot(rectData.pos, rectData.pos) >= EPS) {
                     color = blendEdge(rectData, color, surface, d, false);
                 }
-                color.rgb = mix(surface.rgb, clamp(color.rgb, 0.0, 1.0), uEffectAlpha);
+                color.rgb = clamp(mix(surface.rgb, clamp(color.rgb, 0.0, 1.0), uEffectAlpha), 0.0, 1.0);
                 return half4(color.rgb * uSurfaceColor.a, uSurfaceColor.a);
             }
             """;

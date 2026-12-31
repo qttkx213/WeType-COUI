@@ -32,6 +32,16 @@ public class HostResourcesTest {
         assertEquals(0x7f09020a, ids.reference(movedCategory));
     }
 
+    @Test public void distinguishesToolbarFaceFromSharedMinusContainer() {
+        var ids = HostResources.bind((type, name) -> switch (name) {
+            case "custom_toolbar_item_container_view" -> 0x7f090900;
+            case "custom_toolbar_item_reduce_container_view" -> 0x7f090901;
+            default -> 0;
+        });
+        assertEquals(KeyboardStyle.TOOLBAR_ITEM, ids.reference(0x7f090900));
+        assertEquals(KeyboardStyle.TOOLBAR_REDUCE_GROUP, ids.reference(0x7f090901));
+    }
+
     @Test public void doesNotBindAmbiguousSymbolsToTheSameView() {
         int collided = 0x7f090900;
         var ids = HostResources.bind((type, name) -> switch (name) {

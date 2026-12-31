@@ -8,10 +8,12 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.view.View;
+import java.lang.ref.WeakReference;
 
 /** COUI card surfaces for clipboard entries, common phrases, and keyboard choices. */
 final class GroupCard extends Drawable {
     private final KeyboardStyle style;
+    private final WeakReference<View> owner;
     private final float density;
     private final boolean lightKeyMaterial;
     private int alpha = 255;
@@ -20,9 +22,11 @@ final class GroupCard extends Drawable {
     private Path foldCover;
     private RectF entryBounds;
     private RectF frontFoldBounds;
+    private KeyAppearance coveredStyle;
 
     GroupCard(KeyboardStyle style, View owner, boolean lightKeyMaterial) {
         this.style = style;
+        this.owner = new WeakReference<>(owner);
         this.lightKeyMaterial = lightKeyMaterial;
         density = owner.getResources().getDisplayMetrics().density;
     }
@@ -45,7 +49,9 @@ final class GroupCard extends Drawable {
         }
         boolean entryChanged = updateCover(entryBounds, fold, entry);
         boolean frontChanged = updateCover(frontFoldBounds, fold, frontFold);
-        if (!entryChanged && !frontChanged) return;
+        KeyAppearance next = style.toolAppearance(entry);
+        if (!entryChanged && !frontChanged && next == coveredStyle) return;
+        coveredStyle = next;
         foldCover.rewind();
         addCover(entryBounds);
         addCover(frontFoldBounds);
@@ -70,9 +76,12 @@ final class GroupCard extends Drawable {
 
     private void addCover(RectF face) {
         if (face.isEmpty()) return;
-        float width = face.width();
-        float height = face.height();
-        foldCover.addPath(style.material().outline(width, height, radius(width, height)), face.left, face.top);
+        float width = face.width() * coveredStyle.getSize() / 100f;
+        float height = face.height() * coveredStyle.getSize() / 100f;
+        float r = coveredStyle.getRadius() == null ? radius(width, height)
+                : KeySurface.radius(width, height, density, coveredStyle);
+        foldCover.addPath(style.material().outline(width, height, r, KeySurface.weight(coveredStyle)),
+                face.centerX() - width / 2f, face.centerY() - height / 2f);
     }
 
     private float radius(float width, float height) {
@@ -83,7 +92,8 @@ final class GroupCard extends Drawable {
         boolean dark = style.dark();
         Rect bounds = getBounds();
         int opacity = (alpha * stackOpacity + 127) / 255;
-        int fill = lightKeyMaterial && !dark ? CouiPalette.topBarFill(false, opacity) : CouiGlass.segment(dark, opacity);
+        int fill = style.material().tones != null || lightKeyMaterial && !dark
+                ? style.material().controlColor(dark, opacity) : CouiGlass.segment(dark, opacity);
         int save = 0;
         // Let each exposed layer tint the shared blurred backdrop once.
         if (foldCover != null && !foldCover.isEmpty()) {
@@ -91,7 +101,22 @@ final class GroupCard extends Drawable {
             canvas.clipOutPath(foldCover);
         }
         try {
-            style.material().draw(canvas, bounds.left, bounds.top, bounds.right, bounds.bottom, density,
+            View view = owner.get();
+            KeyAppearance key = style.toolAppearance(view);
+            if (key != KeyAppearance.DEFAULT) {
+                float dx = (100 - key.getSize()) * bounds.width() / 200f;
+                float dy = (100 - key.getSize()) * bounds.height() / 200f;
+                float w = bounds.width() - 2f * dx, h = bounds.height() - 2f * dy;
+                int background = key.faceColorFrom(fill);
+                if (key.getOpacity() != null) background = CouiPalette.fade(background, opacity);
+                if ((background >>> 24) == 0) return;
+                style.material().at(view).draw(canvas, bounds.left + dx, bounds.top + dy,
+                        bounds.right - dx, bounds.bottom - dy, density,
+                        key.getRadius() == null ? radius(w, h) : KeySurface.radius(w, h, density, key),
+                        KeySurface.weight(key), background, opacity, false, dark, null, key.getHighlight());
+                return;
+            }
+            style.material().at(owner.get()).draw(canvas, bounds.left, bounds.top, bounds.right, bounds.bottom, density,
                     radius, fill, opacity, false, dark, null);
         } finally {
             if (save != 0) canvas.restoreToCount(save);

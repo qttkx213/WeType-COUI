@@ -19,6 +19,10 @@ internal object CouiCorners {
 
     @JvmStatic
     fun path(width: Float, height: Float, radius: Float, weight: Float): Path {
+        if (radius == 0f) return Path().apply { addRect(0f, 0f, width, height, Path.Direction.CW) }
+        if (weight == 2f) return Path().apply {
+            addRoundRect(0f, 0f, width, height, radius, radius, Path.Direction.CW)
+        }
         val outline = CouiShape(radius.dp, weight).createOutline(Size(width, height), LayoutDirection.Ltr, pixels)
         return if (outline is Outline.Generic) outline.path.asAndroidPath() else Path().apply {
             addRect(0f, 0f, width, height, Path.Direction.CW)

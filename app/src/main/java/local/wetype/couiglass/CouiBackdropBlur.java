@@ -24,6 +24,7 @@ final class CouiBackdropBlur {
     private final RectF maskBounds = new RectF();
     private final Paint mix = new Paint();
     private RenderNode sampledSource;
+    private RenderNode sampledPicture;
     private float radius;
     private int backing;
     private int padding;
@@ -35,10 +36,17 @@ final class CouiBackdropBlur {
     void clear() {
         sample.discardDisplayList();
         sampledSource = null;
+        sampledPicture = null;
     }
 
     boolean draw(Canvas canvas, RenderNode source, Path mask, int width, int height,
                  float blurRadius, float strength, int opaqueBacking) {
+        return draw(canvas, source, mask, width, height, blurRadius, strength, opaqueBacking, null);
+    }
+
+    boolean draw(Canvas canvas, RenderNode source, Path mask, int width, int height,
+                 float blurRadius, float strength, int opaqueBacking, RenderNode picture) {
+        if (!(blurRadius > 0f) || !(strength > 0f) || mask.isEmpty()) return false;
         boolean changed = backing != opaqueBacking || radius != blurRadius;
         if (changed) {
             if (opaqueBacking != Color.TRANSPARENT) {
@@ -57,16 +65,20 @@ final class CouiBackdropBlur {
         sampleBounds.inset(-padding, -padding);
         if (!sampleBounds.intersect(0, 0, width, height)) return false;
         boolean moved = sample.setPosition(sampleBounds);
-        if (changed || moved || sampledSource != source || !sample.hasDisplayList()) {
+        if (changed || moved || sampledSource != source || sampledPicture != picture || !sample.hasDisplayList()) {
             RecordingCanvas input = sample.beginRecording();
             try {
                 if (backing != Color.TRANSPARENT) input.drawColor(backing);
                 input.translate(-sampleBounds.left, -sampleBounds.top);
+                // dispatchDraw() excludes the View background. Include it in the
+                // filtered region only; the surrounding sharp picture is already drawn.
+                if (picture != null) input.drawRenderNode(picture);
                 input.drawRenderNode(source);
             } finally {
                 sample.endRecording();
             }
             sampledSource = source;
+            sampledPicture = picture;
         }
         int saved = canvas.save();
         canvas.clipOutPath(mask);

@@ -84,26 +84,6 @@ internal object KeyboardControls {
             }
             result
         }
-        module.intercept(controls.drawIcon) { chain ->
-            val style = module.style() ?: return@intercept chain.proceed()
-            val keyboard = controls.drawerOwner.invoke(chain.thisObject) as View
-            val emoji = keyboard.javaClass.name == EMOJI_KEYBOARD
-            if ((!emoji && !SymbolCategories.isKeyboard(keyboard)) || !style.draws(keyboard)) return@intercept chain.proceed()
-            val key = chain.getArg(1)
-            val data = controls.keyData.invoke(key)
-            val id = controls.keyId.invoke(data) as String?
-            val face = (if (emoji) emojiActionBounds(keyboard, id) else SymbolCategories.returnBounds(keyboard, id))
-                ?: return@intercept chain.proceed()
-            val native = controls.keyBounds.invoke(key) as Rect
-            val canvas = chain.getArg(0) as Canvas
-            val saved = canvas.save()
-            try {
-                canvas.translate(face.centerX() - native.exactCenterX(), face.centerY() - native.exactCenterY())
-                chain.proceed()
-            } finally {
-                canvas.restoreToCount(saved)
-            }
-        }
         host = controls
         try {
             rebindSymbolCells = SymbolCategories.install(module, loader, controls.recycler)
@@ -354,8 +334,6 @@ internal object KeyboardControls {
         val keyboard = load(HOST + "keyboard.selfdraw.o")
         val key = load(HOST + "keyboard.selfdraw.j")
         private val data = load(HOST + "keyboard.selfdraw.bean.KeyData")
-        private val drawer = load(HOST + "keyboard.selfdraw.drawmethod.a")
-        private val imageDrawer = load(HOST + "keyboard.selfdraw.drawmethod.g")
         val childPosition = DrawHooks.method(recycler, "getChildAdapterPosition", Int::class.javaPrimitiveType, View::class.java)
         val childUnder = DrawHooks.method(recycler, "findChildViewUnder", View::class.java,
             Float::class.javaPrimitiveType, Float::class.javaPrimitiveType)
@@ -367,8 +345,6 @@ internal object KeyboardControls {
         val keyId = DrawHooks.method(data, "getId", String::class.java)
         val alignRight = DrawHooks.method(data, "getAlignParentRight", Boolean::class.javaObjectType)
 
-        val drawerOwner = DrawHooks.method(drawer, "c", keyboard)
-        val drawIcon = DrawHooks.method(imageDrawer, "b", Void.TYPE, Canvas::class.java, key)
         private val shifted = HostMembers.t9Geometry(keyboard, findKey)
         private val shadow = DrawHooks.method(key, "Z", Float::class.javaPrimitiveType)
 
@@ -410,7 +386,8 @@ internal object KeyboardControls {
 
     private class EmojiCategories(
         private val style: KeyboardStyle, group: ViewGroup, original: Drawable?, private val controls: HostControls,
-    ) : ControlBackground(original), View.OnLayoutChangeListener {
+    ) : ControlBackground(original), View.OnLayoutChangeListener, PanelParts.Track {
+        override val part = PanelParts.EMOJI
         private val owner = WeakReference(group)
         private val density = group.resources.displayMetrics.density
         private val slop = ViewConfiguration.get(group.context).scaledTouchSlop
@@ -485,7 +462,7 @@ internal object KeyboardControls {
             if (!layoutTrack(group, slots)) return chain.proceed()
             updateSegment(group, slots, selected(group))
             // Lift the complete control above its RecyclerView bounds while the spring moves it.
-            if (style.layers().lift(group, group, track, segment.outerRadius, motion, chain)) return null
+            if (style.layers().lift(group, group, track, segment.outlineRadius(style), motion, chain)) return null
             val canvas = chain.getArg(0) as Canvas
             val saved = canvas.save()
             try {
@@ -848,6 +825,7 @@ internal object KeyboardControls {
                 return dx * dx + dy * dy > slop * slop
             }
         }.apply {
+            tag = PanelKeys.TRAY_NEXT
             isFocusable = true
             addView(nextLabel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
@@ -1050,6 +1028,7 @@ internal object KeyboardControls {
 
         init {
             orientation = if (horizontal) HORIZONTAL else VERTICAL
+            tag = PanelKeys.TRAY_SYMBOLS
             if (!horizontal) background = surface
         }
 
@@ -1081,29 +1060,51 @@ internal object KeyboardControls {
         }
 
         override fun dispatchDraw(canvas: Canvas) {
-            if (segments != null) {
-                val saved = canvas.save()
-                try {
+            val saved = canvas.save()
+            try {
+                if (segments != null) {
                     segments.draw(canvas)
-                    super.dispatchDraw(canvas)
-                } finally {
-                    canvas.restoreToCount(saved)
+                } else {
+                    val key = style.toolAppearance(this)
+                    KeyDrawing.moveInk(canvas, key, width.toFloat(), height.toFloat())
+                    drawIndicator(canvas, key)
                 }
-                return
+                super.dispatchDraw(canvas)
+            } finally {
+                canvas.restoreToCount(saved)
             }
+        }
+
+        private fun drawIndicator(canvas: Canvas, key: KeyAppearance) {
             val opacity = (previewAlpha.value.coerceIn(0f, 1f) * Color.alpha(fill)).roundToInt()
             if (opacity > 0 && previewHeight > 0 && width > 0 && height > 0) {
-                val inset = minOf(2f * density, width / 8f, previewHeight / 8f)
-                val previewBottom = (height - inset).coerceAtLeast(inset)
-                val rowHeight = (previewHeight - 2f * inset).coerceIn(0f, previewBottom - inset)
-                val top = (position.value - rowHeight / 2f).coerceIn(inset, previewBottom - rowHeight)
-                val radius = (KeySurface.radius(width.toFloat(), height.toFloat(), density) - inset)
-                    .coerceIn(0f, minOf(width - 2f * inset, rowHeight) / 2f)
+                val w = key.geometry.width(width.toFloat(), key.size)
+                val h = key.geometry.height(height.toFloat(), key.size)
+                val inset = minOf(2f * density, w / 8f, h / 8f, previewHeight / 8f)
+                val left = (width - w) / 2f + inset
+                val minY = (height - h) / 2f + inset
+                val rowHeight = (previewHeight - 2f * inset).coerceIn(0f, h - 2f * inset)
+                val top = (position.value - rowHeight / 2f).coerceIn(minY, maxOf(minY, height - minY - rowHeight))
+                val radius = (KeySurface.radius(w, h, density, key) - inset)
+                    .coerceIn(0f, minOf(w - 2f * inset, rowHeight) / 2f)
                 val dark = CouiPalette.darkKey(style.dark(), fill)
-                style.material().draw(canvas, inset, top, width - inset, top + rowHeight, density, radius,
-                    CouiGlass.indicator(dark, opacity), opacity, false, dark, null)
+                style.material().at(null).draw(canvas, left, top, width - left, top + rowHeight, density, radius,
+                    key.selectionColor()?.let { CouiPalette.fade(it, opacity) }
+                        ?: style.material().selectedColor(dark, opacity), opacity, false, dark, null)
             }
-            super.dispatchDraw(canvas)
+        }
+
+        override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
+            val key = style.toolAppearance(this)
+            if (!key.changesInk) return super.drawChild(canvas, child, drawingTime)
+            // Scale each symbol around its own center, keeping the hit area in place.
+            val saved = KeyDrawing.beginInk(canvas, key, child.left.toFloat(), child.top.toFloat(),
+                child.right.toFloat(), child.bottom.toFloat())
+            return try {
+                super.drawChild(canvas, child, drawingTime)
+            } finally {
+                canvas.restoreToCount(saved)
+            }
         }
 
         override fun onInterceptTouchEvent(event: MotionEvent) = true

@@ -1,5 +1,10 @@
 # Third-party notices
 
+- [MaterialKolor 4.1.1](https://github.com/jordond/MaterialKolor/tree/4.1.1) by Jordon de Hoog ([MIT](MaterialKolor-MIT.txt)) supplies image quantization and tonal palettes. Its [Material Color Utilities module](https://github.com/jordond/MaterialKolor/blob/4.1.1/material-color-utilities/src/commonMain/kotlin/com/materialkolor/LICENSE) is based on [Material Color Utilities](https://github.com/material-foundation/material-color-utilities), Copyright 2021 Google LLC, [Apache License 2.0](Apache-2.0.txt).
+
+- [AndroidSVG 1.4](https://github.com/BigBadaboom/androidsvg/tree/Release_1.4) by Paul LeBeau renders static SVG files selected in the settings app. Copyright 2013-2018 Cave Rock Software Ltd, [Apache License 2.0](Apache-2.0.txt).
+- The OPPO, Apple and Xiaomi paths in `BrandIcons.kt` come from the supplied `oppo.svg`, `apple-logo.svg` (SVG Repo) and `小米 2.svg`. Brand marks belong to their respective owners.
+
 The notices below record the library version used for the APK and the sources referenced by the module's adaptations. The corresponding license texts ship alongside this file. [MPL 2.0](COUI-Kit-MPL-2.0.txt) · [Apache License 2.0](Apache-2.0.txt)
 
 - The settings app uses COUI theme, layout, navigation, dialog, picker, button and switch components. The switch loading drawable is replaced by a project-authored vector. The keyboard uses the `CouiPressMotion`, `CouiTouchMotion`, `CouiShape`, `CouiContour`, `CouiSegmentedControlDefaults`, `CouiChipTabDefaults`, `CouiPageDefaults`, and `CouiCoverageBlurEffect` APIs from COUI-Kit `17.0.2` (MPL 2.0). [Upstream library sources](https://github.com/ItosEO/COUI-Kit/tree/v17.0.2).

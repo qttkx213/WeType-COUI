@@ -5,6 +5,7 @@ import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.InsetDrawable;
 import android.util.StateSet;
@@ -19,6 +20,7 @@ final class ButtonBackground extends Drawable {
     private static final int[] CHECKED = {android.R.attr.state_checked};
 
     private final KeyboardStyle style;
+    private final RectF toolFace = new RectF();
     private final WeakReference<View> owner;
     private final Drawable original;
     private final float density;
@@ -66,9 +68,17 @@ final class ButtonBackground extends Drawable {
         int opacity = enabled ? alpha : alpha / 2;
         opacity = (opacity * Color.alpha(digitFill) + 127) / 255;
         boolean dark = CouiPalette.darkKey(style.dark(), digitFill);
+        KeyAppearance key = style.toolAppearance(view);
+        toolFace.set(face);
+        KeyDrawing.resize(toolFace, key);
         if (choiceSelection == null) {
-            style.material().draw(canvas, face.left, face.top, face.right, face.bottom, density,
-                    opacity, pressed || selected, dark, motion);
+            // The tools page is captured while Android can still report state_pressed.
+            // Its back arrow, like the logo, has a dedicated COUI press and spotlight.
+            boolean mask = (pressed || selected) && (view == null || HostResources.hostId(view) != KeyboardStyle.SETTINGS_BACK);
+            // The expanded delete button samples the rows *and* their photo in CandidateGridBackdrop.
+            style.material().at(style.layers().candidateGrid().owns(view) ? null : view)
+                    .draw(canvas, toolFace.left, toolFace.top, toolFace.right, toolFace.bottom, density,
+                    opacity, mask, dark, motion, key);
         } else {
             if (!choiceInitialized) {
                 choiceInitialized = true;
@@ -81,11 +91,12 @@ final class ButtonBackground extends Drawable {
             float press = motion == null ? pressed ? 1f : 0f : motion.getStrength();
             int indicator = Math.round(opacity * Math.max(press, Math.min(1f, choiceSelection.getValue())));
             // Base card face (same as the toolbar function cards); the selection tint overlays it.
-            style.material().draw(canvas, face.left, face.top, face.right, face.bottom, density,
-                    opacity, pressed, dark, motion);
-            style.material().draw(canvas, face.left, face.top, face.right, face.bottom, density,
-                    KeySurface.radius(face.width(), face.height(), density), CouiGlass.indicator(dark, indicator),
-                    indicator, false, dark, motion);
+            style.material().at(view).draw(canvas, toolFace.left, toolFace.top, toolFace.right, toolFace.bottom, density,
+                    opacity, pressed, dark, motion, key);
+            if (key.getOpacity() != null) indicator = indicator * key.getOpacity() / 100;
+            style.material().at(null).draw(canvas, toolFace.left, toolFace.top, toolFace.right, toolFace.bottom, density,
+                    KeySurface.radius(toolFace.width(), toolFace.height(), density, key), KeySurface.weight(key),
+                    style.material().selectedColor(dark, indicator), indicator, false, dark, motion, key.getHighlight());
         }
     }
 

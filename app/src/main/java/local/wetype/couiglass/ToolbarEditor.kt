@@ -137,12 +137,13 @@ internal object ToolbarEditor {
             } else if (dots != null) {
                 @Suppress("UNCHECKED_CAST")
                 val anchors = offsets.get(pager) as MutableList<Int>
-                val pages = ScrollPages(pager, scroller.get(pager) as OverScroller, anchors,
+                val pages = ScrollPages(pager, anchors,
                     { (itemViews.invoke(editor) as List<*>).filterIsInstance<View>() },
                     { ToolbarPager.functionGrid(panel) }, { nativePage.getInt(pager) }, { page ->
                         nativePage.setInt(pager, page)
                         report.invoke(editor, page)
                     })
+                scroller.set(pager, pages.scroller)
                 ToolbarPager.mountIndicator(module, pages, dots, ToolbarPager.functionIndicatorAnchor(panel))
                 pager.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> pages.alignAfterLayout() }
                 pager.requestLayout()
@@ -172,7 +173,7 @@ internal object ToolbarEditor {
             val action = (chain.getArg(0) as MotionEvent).actionMasked
             if (action == MotionEvent.ACTION_DOWN) ToolbarPager.indicatorFor(pager)?.yieldToNative()
             val result = chain.proceed()
-            if (action == MotionEvent.ACTION_MOVE && result == true) module.style()?.motion()?.cancelUnder(pager)
+            if (action == MotionEvent.ACTION_MOVE && result == true) module.style()?.motion()?.releaseUnder(pager)
             result
         }
         module.intercept(touch) { chain ->
@@ -272,13 +273,15 @@ internal object ToolbarEditor {
 
     private class ScrollPages(
         override val view: HorizontalScrollView,
-        private val scroller: OverScroller,
         private val anchors: MutableList<Int>,
         val readCards: () -> List<View>,
         val readSpacing: () -> ToolbarPager.FunctionGrid?,
         private val readSelection: () -> Int,
         private val reportSelection: (Int) -> Unit,
     ) : ToolbarPager.Pages {
+        // Keep the platform drag, interruption and computeScroll paths on the same scroller.
+        private var snap = ToolbarSnap.DRAG
+        val scroller = OverScroller(view.context, { snap.getInterpolation(it) })
         private var grid: ToolbarEditorGrid? = null
         private var alignOnLayout = false
         val ready get() = grid != null
@@ -312,7 +315,8 @@ internal object ToolbarEditor {
 
         fun settle(velocityX: Int): Boolean {
             val layout = grid ?: return false
-            return select(layout.snapPage(view.scrollX, velocityX), ValueAnimator.areAnimatorsEnabled())
+            val mode = if (velocityX == 0) ToolbarSnap.DRAG else ToolbarSnap.FLING
+            return scrollToPage(layout.snapPage(view.scrollX, velocityX), ValueAnimator.areAnimatorsEnabled(), mode)
         }
 
         override fun position(count: Int): Float? {
@@ -325,14 +329,18 @@ internal object ToolbarEditor {
         override fun centered(page: Int, position: Float) = view.scrollX == grid?.offset(page)
         override fun stop() { scroller.forceFinished(true) }
 
-        override fun select(page: Int, animate: Boolean): Boolean {
+        override fun select(page: Int, animate: Boolean) = scrollToPage(page, animate, ToolbarSnap.INDICATOR)
+
+        private fun scrollToPage(page: Int, animate: Boolean, mode: ToolbarSnap): Boolean {
             val x = anchors.getOrNull(page)?.takeIf { ready } ?: return false
             if (readSelection() != page) reportSelection(page)
             val dx = x - view.scrollX
             if (animate && dx != 0) {
                 // Use the ScrollView's scroller directly so quick consecutive snaps never fall
                 // into smoothScrollTo's 250ms jump path.
-                scroller.startScroll(view.scrollX, 0, dx, 0)
+                snap = mode
+                scroller.startScroll(view.scrollX, 0, dx, 0,
+                    mode.duration(dx, view.width, view.resources.displayMetrics.densityDpi))
                 view.postInvalidateOnAnimation()
             } else {
                 stop()

@@ -21,6 +21,7 @@ import android.util.Log;
 import android.view.RoundedCorner;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -36,10 +37,18 @@ final class KeyboardBackdrop {
     private final View root;
     private final FloatingKeyInsets floatingInsets;
     private final Outline floatingOutline = new Outline();
+    private ViewOutlineProvider hostOutline;
+    private boolean hostClipped;
+    private final ViewOutlineProvider customOutline = new ViewOutlineProvider() {
+        @Override public void getOutline(View view, Outline outline) {
+            if (hostOutline != null) hostOutline.getOutline(view, outline);
+            outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), corners.top());
+        }
+    };
     private final ColorDrawable transparent = new ColorDrawable(Color.TRANSPARENT);
     private Drawable originalRoot;
     private Drawable originalWindow;
-    private Drawable installedRoot;
+    private Panel installedRoot;
     private Drawable installedWindow;
     private boolean blurFailed;
     private boolean reportedReuse;
@@ -52,6 +61,8 @@ final class KeyboardBackdrop {
     private Corners corners;
     private boolean dark;
     private float density;
+    private int blurPercent;
+    private int panelColor;
 
     KeyboardBackdrop(Window window, View root) {
         // Only the docking indicator stays in the IME window. The popup owns a separate
@@ -62,7 +73,7 @@ final class KeyboardBackdrop {
         floatingInsets = panel != null && root instanceof ViewGroup body ? new FloatingKeyInsets(body) : null;
     }
 
-    boolean apply(boolean dark, boolean enabled, EditorInfo editor) {
+    boolean apply(boolean dark, boolean enabled, EditorInfo editor, BoardAppearance appearance) {
         if (root.getWidth() <= 0 || root.getHeight() <= 0 || !root.isAttachedToWindow()) return false;
         if (hasExistingBlur()) {
             restore();
@@ -73,26 +84,37 @@ final class KeyboardBackdrop {
             return false;
         }
         float density = root.getResources().getDisplayMetrics().density;
-        boolean blur = enabled && !blurFailed && root.isHardwareAccelerated()
+        BoardPicture picture = appearance.getPicture();
+        if (picture != null && !picture.getEnabled()) picture = null;
+        boolean blur = picture == null && enabled && !blurFailed && root.isHardwareAccelerated()
                 && (window == null || !lacksSampleableContent(editor));
-        Corners nextCorners = corners(density);
+        // An explicitly sharp background keeps the translucent tint on devices with blur support.
+        int tint = appearance.panelColor(dark, blur || picture != null);
+        blur = blur && appearance.getBlur() > 0;
+        Corners nextCorners = corners(density, appearance);
         Drawable background = root.getBackground();
         if (installedRoot == null || background != installedRoot) originalRoot = background;
         if (installedRoot == null || this.dark != dark || this.density != density
-                || !nextCorners.equals(corners) || usedBlur != blur) {
+                || !nextCorners.equals(corners) || usedBlur != blur
+                || blurPercent != appearance.getBlur() || panelColor != tint) {
             if (installedRoot != null) installedRoot.setVisible(false, false);
+            blurPercent = appearance.getBlur();
             Drawable region = blur ? createBlurDrawable(density, nextCorners) : null;
             usedBlur = region != null;
             corners = nextCorners;
             this.dark = dark;
             this.density = density;
-            installedRoot = new Panel(region, corners, CouiPalette.panel(dark, usedBlur), density, dark);
+            panelColor = blur && !usedBlur ? appearance.panelColor(dark, false) : tint;
+            installedRoot = new Panel(region, corners, panelColor, density, dark, blurPercent);
             KeyboardStyle.invalidateTree(root);
         }
+        installedRoot.setHighlight(appearance.getHighLight());
+        installedRoot.setPicture(picture);
         if (background != installedRoot) {
             KeyboardStyle.setBackground(root, installedRoot);
             if (window == null) FloatingKeyboard.invalidateFrame(root);
         }
+        if (window == null) syncOutline(appearance.getFloatingCorner() != null, background != installedRoot);
         if (floatingInsets != null) floatingInsets.apply(root);
         if (window == null) return true;
 
@@ -113,6 +135,7 @@ final class KeyboardBackdrop {
     }
 
     void restore() {
+        if (window == null) syncOutline(false, false);
         if (floatingInsets != null) floatingInsets.restore();
         restoreNoteNavTint();
         usedBlur = false;
@@ -174,16 +197,41 @@ final class KeyboardBackdrop {
         return WeTypeModule.editorResizesAway(editor) && !WeTypeModule.editorContentKept();
     }
 
-    private Corners corners(float density) {
+    // The host normally clips the whole popup to its own rounded outline. Changing only
+    // the background would leave the old cutouts at small or zero radii.
+    private void syncOutline(boolean custom, boolean changed) {
+        if (custom) {
+            if (root.getOutlineProvider() != customOutline) {
+                hostOutline = root.getOutlineProvider();
+                hostClipped = root.getClipToOutline();
+                root.setOutlineProvider(customOutline);
+            } else if (changed) root.invalidateOutline();
+            if (!root.getClipToOutline()) root.setClipToOutline(true);
+        } else if (root.getOutlineProvider() == customOutline) {
+            root.setOutlineProvider(hostOutline);
+            root.setClipToOutline(hostClipped);
+            hostOutline = null;
+        }
+    }
+
+    float topRadius() { return corners == null ? 0f : corners.top(); }
+
+    // In a floating window the wallpaper begins above the input root, at the grip.
+    View pictureHost() { return root; }
+    boolean pictureDark() { return dark; }
+
+    private Corners corners(float density, BoardAppearance appearance) {
         float maxCorner = Math.min(root.getWidth(), root.getHeight()) / 2f;
-        float top = Math.min(20f * density, maxCorner);
         if (window == null) {
-            // Reuse ImeRadiusLinearLayout's clip instead of a physical display corner.
             floatingOutline.setEmpty();
-            if (root.getOutlineProvider() != null) root.getOutlineProvider().getOutline(root, floatingOutline);
-            float radius = FloatingKeyboard.radius(floatingOutline.getRadius(), top, maxCorner);
+            ViewOutlineProvider provider = root.getOutlineProvider() == customOutline ? hostOutline : root.getOutlineProvider();
+            if (provider != null) provider.getOutline(root, floatingOutline);
+            float original = FloatingKeyboard.radius(floatingOutline.getRadius(), 20f * density, maxCorner);
+            float radius = appearance.floatingCornerPx(density, original, maxCorner);
             return new Corners(radius, radius, radius);
         }
+        // Never feed a user-selected radius to the two physical screen corners.
+        float top = appearance.topCornerPx(density, maxCorner);
         WindowInsets insets = root.getRootWindowInsets();
         if (insets == null) return new Corners(top, 0f, 0f);
         root.getLocationInWindow(panelLocation);
@@ -224,7 +272,7 @@ final class KeyboardBackdrop {
                     .invoke(blur, corners.top(), corners.top(), corners.bottomLeft(), corners.bottomRight());
             type.getMethod("setColor", int.class).invoke(blur, Color.TRANSPARENT);
             // One window sample covers the toolbar and keys throughout press and page animations.
-            type.getMethod("setBlurRadius", int.class).invoke(blur, Math.round(30f * density));
+            type.getMethod("setBlurRadius", int.class).invoke(blur, Math.round(30f * density * blurPercent / 50f));
             Log.i(TAG, "Applied regional IME blur");
             return blur;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
@@ -239,17 +287,33 @@ final class KeyboardBackdrop {
         private final Corners corners;
         private final int color;
         private final KeyboardPanelLight light;
+        private final int blurPercent;
         private final Path shape = new Path();
         private int alpha = 255;
+        private int highlight = 100;
+        private BoardPicture picture;
 
-        Panel(Drawable blur, Corners corners, int color, float density, boolean dark) {
+        Panel(Drawable blur, Corners corners, int color, float density, boolean dark, int blurPercent) {
             super(blur);
             this.corners = corners;
             this.color = color;
-            light = new KeyboardPanelLight(density, dark);
+            this.blurPercent = blurPercent;
+            light = new KeyboardPanelLight(density, dark, this::invalidateSelf);
         }
 
         float radius() { return corners.top(); }
+
+        void setHighlight(int value) {
+            if (highlight == value) return;
+            highlight = value;
+            invalidateSelf();
+        }
+
+        void setPicture(BoardPicture value) {
+            if (java.util.Objects.equals(picture, value)) return;
+            picture = value;
+            invalidateSelf();
+        }
 
         @Override protected void onBoundsChange(Rect bounds) {
             super.onBoundsChange(bounds);
@@ -266,7 +330,7 @@ final class KeyboardBackdrop {
             int saved = canvas.save();
             canvas.translate(bounds.left, bounds.top);
             light.draw(canvas, shape, bounds.width(), bounds.height(), corners.top(), corners.bottomLeft(),
-                    corners.bottomRight(), CouiPalette.fade(color, alpha));
+                    corners.bottomRight(), CouiPalette.fade(color, alpha), highlight, picture, blurPercent, alpha);
             canvas.restoreToCount(saved);
         }
 

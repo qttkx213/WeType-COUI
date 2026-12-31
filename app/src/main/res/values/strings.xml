@@ -6,7 +6,7 @@
     <string name="features">功能</string>
     <string name="about">关于</string>
     <string name="working">工作中</string>
-    <string name="working_detail">微信输入法已加载微键</string>
+    <string name="working_detail">点按此卡片重启微信输入法</string>
     <string name="checking">正在检查</string>
     <string name="waiting">等待键盘启动</string>
     <string name="waiting_detail">打开输入框并切换到微信输入法</string>
@@ -14,8 +14,14 @@
     <string name="restart_needed_detail">点按此卡片重启微信输入法</string>
     <string name="unverified">未确认运行状态</string>
     <string name="unverified_detail">当前框架未提供键盘进程状态</string>
+    <string name="restart_title">重启微信输入法？</string>
+    <string name="restart_message">将重新加载微键，未上屏的文字可能丢失。</string>
+    <string name="restart_manual">键盘进程尚未响应。请在应用信息中强行停止微信输入法，再打开输入框。</string>
+    <string name="open_settings">打开应用信息</string>
+    <string name="restart_confirm">重启</string>
+    <string name="cancel">取消</string>
     <string name="restarting">正在重启</string>
-    <string name="restarting_detail">正在等待微信输入法加载微键</string>
+    <string name="restarting_detail">正在等待键盘加载微键</string>
     <string name="restarted">已重启</string>
     <string name="restart_failed">未确认重启，请手动强行停止微信输入法再打开输入框</string>
     <string name="scope_ready">微信输入法已加入作用域</string>
@@ -35,17 +41,27 @@
     <string name="model">设备型号</string>
     <string name="security_patch">安全补丁</string>
     <string name="letter_case">键盘字母显示效果</string>
-    <string name="letter_summary">只改变键帽上的字母，不改变输入内容。</string>
+    <string name="customize_keyboard">键盘自定义</string>
+    <string name="global_radius">全局按键圆角</string>
+    <string-array name="radius_choices">
+        <item>方形</item>
+        <item>默认圆角</item>
+        <item>中等圆角</item>
+        <item>大圆角</item>
+        <item>全圆</item>
+        <item>自定义</item>
+    </string-array>
     <string-array name="letter_choices">
         <item>随 Shift 键切换</item>
         <item>全局大写</item>
         <item>全局小写</item>
     </string-array>
+    <string name="keyboard_test">键盘试打</string>
+    <string name="keyboard_test_hint">点按输入，试试键盘外观</string>
     <string name="keyboard">键盘外观</string>
+    <string name="toolbar_icon">顶部图标美化</string>
     <string name="updates">更新管理</string>
     <string name="hot_update_switch">禁用微信输入法热更新</string>
-    <string name="hot_update_summary">仅拦截 RFix 热补丁，可能错过问题修复。不删除已有文件，也不影响应用商店更新。</string>
-    <string name="hot_update_restart">更改后，点按首页「待重启」卡片使键盘生效。其他进程需强行停止微信输入法后再打开。</string>
     <string name="hot_update_need_framework">请在框架中启用微键，并勾选微信输入法</string>
     <string name="hot_update_save_failed">未能保存设置，请检查框架连接。</string>
     <string name="developer">开发者</string>

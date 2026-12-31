@@ -46,12 +46,14 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     private static final int KEYBOARD_BACKPLATE = 0x7f0900a9;
     private static final int SWITCH_BACKPLATE = 0x7f0902a5;
     private static final int CHOOSER_BACKPLATE = 0x7f0900a8;
-    private static final int TOOLBAR_ITEM = 0x7f0901b9;
+    static final int TOOLBAR_ITEM = 0x7f0901b9;
+    static final int TOOLBAR_REDUCE_GROUP = 0x7f0901bf;
     private static final int TOOLBAR_LIST = 0x7f0901c2;
     private static final int SETTINGS_TOOLBAR_LIST = 0x7f0904fe;
-    private static final int SETTINGS_BACK = 0x7f0904e7;
+    static final int SETTINGS_BACK = 0x7f0904e7;
     private static final int TOOLBAR_HIDE = 0x7f0901b3;
     private static final int TOOLBAR_RECENT = 0x7f0901b8;
+    private static final int TOOLBAR_RECENT_EMPTY = 0x7f0901bd;
     private static final int EMOJI_CATEGORY = 0x7f09020a;
     private static final int EMOJI_CELL = 0x7f090291;
     private static final int LOGO_ICON = 0x7f09032a;
@@ -74,9 +76,9 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     static final int CLIPBOARD_KEYWORDS = 0x7f090148;
     static final int CLIPBOARD_TEXT = 0x7f09013b;
     static final int CLIPBOARD_ACTION_SCROLL = 0x7f09014a;
-    private static final int PHRASE_ENTRY = 0x7f09019e;
-    private static final int PHRASE_TEXT = 0x7f090192;
-    private static final int PHRASE_ACTION_SCROLL = 0x7f0901a0;
+    static final int PHRASE_ENTRY = 0x7f09019e;
+    static final int PHRASE_TEXT = 0x7f090192;
+    static final int PHRASE_ACTION_SCROLL = 0x7f0901a0;
     private static final int CANDIDATE_PACK_UP = 0x7f0903bf;
     private static final int CANDIDATE_PACK_UP_WRAPPER = 0x7f0903c0;
     private static final int MAIN_CANDIDATE_BAR = 0x7f0900e7;
@@ -92,6 +94,8 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     static final String INLINE_PLUS = PREFIX + "view.settingkeyboard.S10SettingPlusModeOpenView";
     static final String INLINE_OFFLINE_VOICE = PREFIX + "view.settingkeyboard.S10SettingOfflineVoiceGuideView";
     private final WeTypeModule module;
+    private BoardAppearance appearance = BoardAppearance.DEFAULT;
+    private final KeyboardColors keyboardColors = new KeyboardColors();
     private final InputMethodService service;
     private final Class<?> keyView;
     private final Method readDarkSkin;
@@ -146,7 +150,7 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
 
     KeyboardStyle(WeTypeModule module, InputMethodService service, Class<?> keyView, Method readDarkSkin) {
         this.module = module;
-        material = new KeySurface(module);
+        material = new KeySurface();
         this.service = service;
         this.keyView = keyView;
         this.readDarkSkin = readDarkSkin;
@@ -181,24 +185,30 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
 
     void observeButton(View view, MotionEvent event, boolean handled) {
         if (!shown || clipboardPreview.observeButton(root, view, event, handled)) return;
+        if (!handled || event.getActionMasked() != MotionEvent.ACTION_DOWN) return;
         if (KeyboardChooser.ownsTouch(this, view)) return;
         View target = buttonTarget(view);
-        if (target == null || !draws(view)) return;
-        // RecyclerView and paged grids can cancel a child while the finger stays on the IME.
-        if (handled && event.getActionMasked() == MotionEvent.ACTION_DOWN && visible(target)) {
-            Rect bounds = new Rect(0, 0, target.getWidth(), target.getHeight());
-            motion.down(root, target, bounds, event, 0);
+        if (target == null || !draws(view) || !visible(target)) return;
+        // A rebind can replace the drawable between layout and DOWN. Resolve the
+        // actual child on this event and share one press with the clickable wrapper.
+        if (target instanceof ImageView image && isMainLogo(image)) {
+            styleLogo(image);
+            IconButtonMotion.Press active = motion.sample(target);
+            if (active != null && active.getPointerId() == event.getPointerId(0)) return;
         }
+        Rect bounds = new Rect(0, 0, target.getWidth(), target.getHeight());
+        motion.down(root, target, bounds, event, 0);
     }
 
     private View buttonTarget(View view) {
+        int id = hostId(view);
+        if (id == LOGO_CONTAINER) return find(view, LOGO_ICON);
+        if (id == LOGO_ICON && isMainLogo(view)) return view;
         if (ButtonBackground.find(view.getBackground()) != null) return view;
-        if (hostId(view) == CANDIDATE_RIGHT || hostId(view) == CANDIDATE_PACK_UP_WRAPPER) {
+        if (id == CANDIDATE_RIGHT || id == CANDIDATE_PACK_UP_WRAPPER) {
             View action = candidateActionIn(view);
             if (action != null && action.getBackground() instanceof ButtonBackground) return action;
         }
-        ImageView image = logoView == null ? null : logoView.get();
-        if (image != null && (image == view || image.getParent() == view)) return image;
         // The stock toolbar's RecyclerView delivers touches to the item wrapper.
         if (view.getParent() instanceof View parent
                 && (hostId(parent) == TOOLBAR_LIST || hostId(parent) == SETTINGS_TOOLBAR_LIST)) {
@@ -219,6 +229,7 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     }
 
     void show() {
+        keyboardColors.invalidate();
         shown = true;
         if (root == null || !root.isAttachedToWindow()) return;
         startWatching();
@@ -247,6 +258,46 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
             if (current == root) return true;
         }
         return false;
+    }
+
+    void appearanceChanged() {
+        if (root != null) invalidateTree(root);
+        refresh();
+    }
+
+    BoardAppearance appearance() { return appearance; }
+    boolean hasCustomKeys() { return appearance.getChangesKeys(); }
+    boolean hasCustomInk() { return appearance.getChangesInk(); }
+
+    KeyAppearance keyAppearance(View keyboard, String id) {
+        if (!hasCustomKeys() || !draws(keyboard)) return KeyAppearance.DEFAULT;
+        return id != null ? appearance.drawingKey(id)
+                : appearance.getTones() != null ? appearance.drawingKey("auxiliary") : KeyAppearance.DEFAULT;
+    }
+
+    KeyAppearance toolAppearance(View view) {
+        if (!hasCustomKeys() || view == null) return KeyAppearance.DEFAULT;
+        if (hostId(view) == ExpandedCandidates.WORD_ITEM) return appearance.getGridKey();
+        return keyAppearance(view, toolId(view));
+    }
+
+    int[] toolbarSnapshot() {
+        return root == null ? null : ToolbarAppearance.snapshot(find(root, TOOLBAR_LIST));
+    }
+
+    String toolId(View view) {
+        int reference = hostId(view);
+        if (reference == LOGO_ICON && isMainLogo(view)) return "logo";
+        // In toolbar edit mode the recent-use holder draws its clock separately
+        // from the other actions. Only its fixed leading tile owns this style.
+        if (reference == TOOLBAR_RECENT && view.getParent() instanceof ViewGroup row
+                && row.getChildAt(0) == view) return "bar_recent";
+        if (reference == TOOLBAR_ITEM && view.getParent() instanceof View parent
+                && hostId(parent) == TOOLBAR_RECENT_EMPTY) return "bar_recent";
+        String id = ToolbarAppearance.id(view);
+        if (id == null) id = PanelKeys.id(view);
+        if (id == null) id = CandidateAppearance.id(view);
+        return id;
     }
 
     void refresh() {
@@ -283,33 +334,45 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
 
     private boolean syncLayout() {
         boolean pinyinLayoutChanged = false;
-        if (layoutDirty || backgroundChanged() || rootReady && ToolbarPager.needsCardRepair(this, root)
+        boolean needsRepair = layoutDirty || backgroundChanged();
+        // Indicator spring frames invalidate the IME root but don't rebind its
+        // toolbar, numeric strip or word grid. Always honor a real layout/skin
+        // change and keep tracking photos in independently scrolling children.
+        if (!needsRepair && rootReady && overlayPanel == null && !root.isLayoutRequested()
+                && !layers.hasFloatingRoot() && layers.holdingMenu()) {
+            material.syncPicture();
+            return true;
+        }
+        if (needsRepair
+                || rootReady && ToolbarPager.needsCardRepair(this, root)
                 || overlayPanel != null && (!visible(overlayPanel) || coveredViewChanged())) {
             layoutDirty = false;
             pinyinLayoutChanged = reconcile();
         }
         readToolbarSlot();
         if (overlayVisible(CLIPBOARD_PANEL)) {
-            styleClipboardRows(CLIPBOARD_LIST, CLIPBOARD_ENTRY, CLIPBOARD_TEXT);
-            styleClipboardRows(PHRASE_LIST, PHRASE_ENTRY, PHRASE_TEXT);
+            styleClipboardRows(CLIPBOARD_LIST, ClipboardRowKind.CLIPBOARD);
+            styleClipboardRows(PHRASE_LIST, ClipboardRowKind.PHRASE);
         } else clipboardRows.clear();
         if (rootReady) {
             syncToolbarEditor();
             KeyboardControls.syncNumericTray(this, root);
             layers.syncCandidateGrid();
+            material.syncPicture();
         }
         boolean previewLayoutChanged = rootReady && clipboardPreview.sync(find(root, CANDIDATE_NORMAL_CONTAINER));
         return !updateCandidateLayout() && !previewLayoutChanged && !pinyinLayoutChanged;
     }
 
-    Object dispatchClipboardRow(XposedInterface.Chain chain, HorizontalScrollView row, MotionEvent event) throws Throwable {
+    Object dispatchClipboardRow(XposedInterface.Chain chain, HorizontalScrollView row, MotionEvent event,
+                                ClipboardRowKind kind) throws Throwable {
         if (!shown || !overlayVisible(CLIPBOARD_PANEL) || !draws(row)) return chain.proceed();
         Object handled = clipboardRows.dispatch(chain, row, event);
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_CANCEL) {
             motion.releaseUnder(row);
         } else if (action == MotionEvent.ACTION_DOWN && Boolean.TRUE.equals(handled) && row.getScrollX() == 0) {
-            View card = find(row, CLIPBOARD_ENTRY);
+            View card = find(row, kind.getCardId());
             if (card != null && card.getBackground() instanceof GroupCard && !clipboardRows.onHiddenButton(row)) {
                 motion.down(root, card, new Rect(0, 0, card.getWidth(), card.getHeight()), event, 0);
             }
@@ -321,24 +384,21 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
         return shown && overlayVisible(CLIPBOARD_PANEL) && draws(row) && clipboardRows.settleHost(row, target);
     }
 
-    private void styleClipboardRows(int listId, int cardId, int textId) {
+    private void styleClipboardRows(int listId, ClipboardRowKind kind) {
         View container = find(overlayPanel, listId);
         if (container == null || !container.isShown()
                 || !(find(container, SCROLL_CONTAINER_LIST) instanceof ViewGroup list)) {
-            if (listId == CLIPBOARD_LIST) clipboardRows.clear();
+            clipboardRows.clear(kind);
             return;
         }
-        boolean clipboard = listId == CLIPBOARD_LIST;
-        int actionsId = clipboard ? CLIPBOARD_ACTION_SCROLL : PHRASE_ACTION_SCROLL;
         // RecyclerView can bind and attach new rows during scroll without a global layout pass.
         for (int index = 0; index < list.getChildCount(); index++) {
             View row = list.getChildAt(index);
-            View card = find(row, cardId);
-            if (card != null) styleClipboardEntry(card, card.getBackground(), textId);
-            if (find(row, actionsId) instanceof HorizontalScrollView actions) {
-                if (clipboard) clipboardRows.sync(actions);
-                if (clipboard && actions.getScrollX() > 0
-                        && find(actions, ClipboardRows.ACTIONS) instanceof ViewGroup menu) {
+            View card = find(row, kind.getCardId());
+            if (card != null) styleClipboardEntry(card, card.getBackground(), kind.getTextId());
+            if (find(row, kind.getScrollId()) instanceof HorizontalScrollView actions) {
+                clipboardRows.sync(actions, kind);
+                if (actions.getScrollX() > 0 && find(actions, kind.getMenuId()) instanceof ViewGroup menu) {
                     for (int i = 0; i < menu.getChildCount(); i++) styleClipboardAction(menu.getChildAt(i));
                 }
                 int towardsStart = actions.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? 1 : -1;
@@ -348,7 +408,21 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
                     actions.invalidate();
                 }
             }
-            if (clipboard) styleClipboardStack(row, card);
+            if (kind == ClipboardRowKind.CLIPBOARD) styleClipboardStack(row, card);
+            if (kind == ClipboardRowKind.CLIPBOARD && find(row, CLIPBOARD_KEYWORDS) instanceof ViewGroup keywords) {
+                for (int i = 0; i < keywords.getChildCount(); i++) {
+                    View chip = find(keywords.getChildAt(i), 0x7f0902d1);
+                    if (chip == null) continue;
+                    Drawable current = chip.getBackground();
+                    if (appearance.getKeys().containsKey("clip_keyword") || appearance.getTones() != null) {
+                        if (!(current instanceof ButtonBackground))
+                            replace(chip, current, new ButtonBackground(this, chip, current, false), false);
+                    } else if (current instanceof ButtonBackground) {
+                        AppliedBackground applied = changed.remove(chip);
+                        if (applied != null) reset(chip, applied);
+                    }
+                }
+            }
         }
     }
 
@@ -569,7 +643,21 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     private void readToolbarSlot() {
         if (!shown || !rootReady || root == null) return;
         View bar = find(root, MAIN_CANDIDATE_BAR);
-        if (bar == null || bar.getWidth() <= 0) return;
+        if (bar == null || bar.getWidth() <= 0) {
+            motion.allowLogoOverflow(null);
+            return;
+        }
+        // ImeCandidateView can reset just the image resource when leaving candidate mode.
+        // No layout change is required, so repair it before drawing the toolbar again.
+        View holder = find(bar, LOGO_CONTAINER);
+        View logo = holder == null ? null : find(holder, LOGO_ICON);
+        if (logo instanceof ImageView image && visible(image)) {
+            styleLogo(image);
+            motion.allowLogoOverflow(image.getDrawable() instanceof ToolbarLogo
+                    && KeyContent.logoOverflows(appearance.key("logo")) ? image : null);
+        } else {
+            motion.allowLogoOverflow(null);
+        }
         bar.getLocationInWindow(candidateBarPosition);
         View fixed = find(bar, TOOLBAR_HIDE);
         View face = fixed == null ? null : find(fixed, TOOLBAR_ITEM);
@@ -588,7 +676,6 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
         }
         if (!toolbarSlot.isEmpty()) return;
         // A prefilled editor can show predictions before the default toolbar has been laid out.
-        View logo = find(bar, LOGO_ICON);
         if (logo == null || !(logo.getLayoutParams() instanceof ViewGroup.MarginLayoutParams params)
                 || params.width <= 0 || params.height <= 0) return;
         int right = bar.getWidth() - params.getMarginStart();
@@ -667,6 +754,7 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
             Drawable current = view.getBackground();
             if (current != background.replacement && visible(view)
                     && (background.panel || background.replacement instanceof SegmentedTabs
+                        || background.replacement instanceof ButtonBackground && isToolbarFace(hostId(view))
                         || background.replacement instanceof SymbolCategories
                         || background.replacement instanceof CouiFabButton
                         || hasTabBackground(current) && insideSegmentedTabs(view))) return true;
@@ -712,6 +800,8 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     private void restoreLayout() {
         stopWatching();
         rootReady = false;
+        appearance = BoardAppearance.DEFAULT;
+        material.setPicture(null, appearance);
         if (backdrop != null) backdrop.restore();
         backdrop = null;
         for (Map.Entry<View, AppliedBackground> entry : changed.entrySet()) reset(entry.getKey(), entry.getValue());
@@ -739,25 +829,31 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     private boolean reconcile() {
         if (!shown || root == null || !root.isAttachedToWindow()) return false;
         boolean wasDark = dark;
-        dark = isDark();
+        // A floating popup, a numeric page and an overlay each have their own hierarchy.
+        // Only individual keys depend on the layout. The panel always uses the same snapshot.
+        BoardAppearance previous = appearance;
+        BoardAppearance settings = module.appearance();
+        dark = settings.dark(isDark());
+        appearance = keyboardColors.resolve(settings, root.getResources(), dark);
+        material.tones = appearance.getTones();
         boolean hadStyle = rootReady;
         boolean ownsPanel = false;
+        View overlay = findOverlay(root, 0);
         if (layers.hasFloatingRoot()) {
             if (backdrop == null) backdrop = new KeyboardBackdrop(null, root);
-            ownsPanel = backdrop.apply(dark, systemBlur, null);
+            ownsPanel = backdrop.apply(dark, systemBlur, null, appearance);
         } else if (!isFloating(root, 0) && service.getWindow() != null) {
             Window window = service.getWindow().getWindow();
             if (window != null) {
                 if (backdrop == null) backdrop = new KeyboardBackdrop(window, root);
-                ownsPanel = backdrop.apply(dark, systemBlur, service.getCurrentInputEditorInfo());
+                ownsPanel = backdrop.apply(dark, systemBlur, service.getCurrentInputEditorInfo(), appearance);
             }
         }
         if (!ownsPanel) {
             if (backdrop != null) backdrop.restore();
             restoreChildPanels();
         }
-        View panel = ownsPanel ? findOverlay(root, 0) : null;
-        overlayPanel = panel;
+        overlayPanel = ownsPanel ? overlay : null;
         updateCoveredViews();
         rootReady = true;
         if (!reportedLayout) {
@@ -765,9 +861,12 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
             module.trace("Keyboard layout ready: " + root.getWidth() + "x" + root.getHeight()
                     + ", systemBlur=" + systemBlur + ", panelStyled=" + ownsPanel);
         }
-        if (!hadStyle || wasDark != dark) invalidateTree(root);
+        if (!hadStyle || wasDark != dark || previous.getTones() != appearance.getTones()
+                || previous.getKeyBlur() != appearance.getKeyBlur()) invalidateTree(root);
+        material.setPicture(ownsPanel ? backdrop : null, appearance);
         scan(root, Zone.KEYBOARD, ownsPanel, 0);
-        return candidatePinyin.sync(ownsPanel ? find(root, MAIN_CANDIDATE_BAR) : null);
+        return candidatePinyin.sync(ownsPanel ? find(root, MAIN_CANDIDATE_BAR) : null,
+                ownsPanel ? backdrop.topRadius() : 0f);
     }
 
     boolean visible(View target) {
@@ -909,7 +1008,7 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
             if (control == null) control = KeyboardControls.background(this, view, original);
             boolean boundary = zone != parentZone;
             boolean clipboardEntry = zone == Zone.CLIPBOARD && (id == CLIPBOARD_ENTRY || id == PHRASE_ENTRY);
-            if (hostId(view) == LOGO_ICON && view instanceof ImageView image) styleLogo(image);
+            if (id == LOGO_ICON && view instanceof ImageView image && isMainLogo(image)) styleLogo(image);
             if (control != null) {
                 if (control != original) replace(view, original, control, false);
             } else if ((id == CLIPBOARD_TABS && parentZone == Zone.CLIPBOARD || id == CANDIDATE_TABS)
@@ -922,7 +1021,7 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
             } else if (clipboardEntry) {
                 styleClipboardEntry(view, original, id == CLIPBOARD_ENTRY ? CLIPBOARD_TEXT : PHRASE_TEXT);
             } else if (zone == Zone.CLIPBOARD && view.getParent() instanceof View parent
-                    && hostId(parent) == ClipboardRows.ACTIONS) {
+                    && ClipboardRowKind.isMenu(hostId(parent))) {
                 styleClipboardAction(view);
             } else if (id == CHOOSER_CARD && (inChooser(view) || inToolbarEditor(view))) {
                 // Separated option cards replace the single connected plate.
@@ -944,17 +1043,27 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
         }
     }
 
+    private static boolean isToolbarFace(int id) {
+        return id == TOOLBAR_ITEM || id == TOOLBAR_HIDE || id == TOOLBAR_RECENT || id == SETTINGS_BACK
+                || id == CANDIDATE_MORE || id == CANDIDATE_CLOSE || id == CANDIDATE_PACK_UP;
+    }
+
     private boolean isButton(View view, Zone zone, boolean boundary) {
+        if (hostId(view) == 0x7f0902d1) return false; // Keyword chips are managed as rows are rebound.
         if (ClipboardPreviewControls.ownsButton(view)) return false;
-        if (zone == Zone.EMOJI && hostId(view) == EMOJI_CELL) return false;
+        // Keep the native text-only sticker link separate from the toolbar's backed tile.
+        if (zone == Zone.EMOJI && (hostId(view) == EMOJI_CELL ||
+                view.getClass().getName().equals(PREFIX + "sticker.customemoji.view.d"))) return false;
+        if (zone == Zone.CLIPBOARD && (hostId(view) == 0x7f090097 || hostId(view) == 0x7f09017c
+                || hostId(view) == 0x7f09017f)) return true;
+        if (zone == Zone.EMOJI && hostId(view) == 0x7f09020d) return true;
         if (keyView != null && keyView.isInstance(view)) return true;
         if (zone == Zone.EMOJI && hostId(view) == EMOJI_CATEGORY) return true;
         if (zone == Zone.TOOLBAR && ToolbarPager.isPageButton(view)) return true;
         if (zone == Zone.TOOLBAR && view.getClass().getName().endsWith(".S10SettingItemView")) return true;
         if (zone == Zone.TOOLBAR || zone == Zone.KEYBOARD) {
             int id = hostId(view);
-            if (id == TOOLBAR_ITEM || id == TOOLBAR_HIDE || id == TOOLBAR_RECENT || id == SETTINGS_BACK
-                    || id == CANDIDATE_MORE || id == CANDIDATE_CLOSE || id == CANDIDATE_PACK_UP) return true;
+            if (isToolbarFace(id)) return true;
             if (id == LOGO_CONTAINER || id == LOGO_ICON) return false;
         }
         if (zone == Zone.KEYBOARD || boundary || !view.isClickable() || view.getWidth() <= 0
@@ -1016,6 +1125,18 @@ final class KeyboardStyle implements View.OnAttachStateChangeListener, ViewTreeO
     private static boolean isFlatBackground(Drawable drawable) {
         return drawable instanceof GradientDrawable
                 || drawable instanceof ColorDrawable color && Color.alpha(color.getColor()) > 0;
+    }
+
+    // The 60201 layouts c7.xml and e3.xml both use logo_iv. Only the toolbar
+    // image in logo_container_rl has the WeType disc and owns the menu gesture.
+    private static boolean isMainLogo(View view) {
+        return hostId(view) == LOGO_ICON && view.getParent() instanceof View holder
+                && hostId(holder) == LOGO_CONTAINER;
+    }
+
+    void ensureLogo(ImageView view) {
+        if (logoView != null && logoView.get() == view && view.getDrawable() != logo && isMainLogo(view))
+            styleLogo(view);
     }
 
     private void styleLogo(ImageView view) {

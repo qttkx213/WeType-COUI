@@ -77,7 +77,11 @@ final class AlphaKeyLabels {
         char letter = keyLetter(prefix, (String) keyId.invoke(keyData.invoke(key)));
         if (letter == 0) return chain.proceed();
         int mode = (int) upperMode.invoke(keyboard);
-        return scoped(drawing, new Label(key, letter, mode, mode == SHIFT_ONCE && manuallyShifted.contains(keyboard)),
+        int displayCase = module.letterCase();
+        if (!style.appearance().getKeys().isEmpty()) {
+            displayCase = style.appearance().key(String.valueOf(letter)).caseOr(displayCase);
+        }
+        return scoped(drawing, new Label(key, letter, mode, mode == SHIFT_ONCE && manuallyShifted.contains(keyboard), displayCase),
                 chain);
     }
 
@@ -85,7 +89,7 @@ final class AlphaKeyLabels {
         Object text = chain.proceed();
         Label label = drawing.get();
         if (label == null || label.key() != chain.getThisObject()) return text;
-        return display((String) text, label.letter(), label.mode(), label.manual(), module.letterCase());
+        return display((String) text, label.letter(), label.mode(), label.manual(), label.displayCase());
     }
 
     private static <T> Object scoped(ThreadLocal<T> scope, T value, XposedInterface.Chain chain) throws Throwable {
@@ -134,5 +138,5 @@ final class AlphaKeyLabels {
         return glyph == original ? text : String.valueOf(glyph);
     }
 
-    private record Label(Object key, char letter, int mode, boolean manual) {}
+    private record Label(Object key, char letter, int mode, boolean manual, int displayCase) {}
 }

@@ -23,6 +23,7 @@ internal class CandidateStrokes(private val style: KeyboardStyle, val view: View
     private val strokeBounds = RectF()
     private val track = RectF()
     private val outline = Path()
+    private var lastRadius = Float.NaN
     private val nativeBounds = Rect()
     private val sourceKey = Rect()
     private val location = IntArray(2)
@@ -37,7 +38,7 @@ internal class CandidateStrokes(private val style: KeyboardStyle, val view: View
     var popup: SymbolPopup? = null
         private set
 
-    private val segment = CouiSegmentButton(view, ::invalidateFace)
+    private val segment = CouiSegmentButton(options ?: view, ::invalidateFace)
     private val slide = CandidateSlide(view, ::hitButton) { target, x ->
         val changed = hovered !== target
         hovered = target
@@ -46,7 +47,8 @@ internal class CandidateStrokes(private val style: KeyboardStyle, val view: View
         segment.observeNativeTouch(if (target == null || x == null) null else x - offsetX())
     }
 
-    val face: CandidateDrawable = object : CandidateDrawable() {
+    val face: CandidateDrawable = object : CandidateDrawable(), PanelParts.Track {
+        override val part = PanelParts.STROKES
         override fun draw(canvas: Canvas) = segment.draw(canvas, style)
     }
 
@@ -89,8 +91,10 @@ internal class CandidateStrokes(private val style: KeyboardStyle, val view: View
         }
         updateSegment()
         if (track.isEmpty) return
-        if (geometryChanged) {
-            outline.set(style.material().outline(track.width(), track.height(), segment.outerRadius))
+        val radius = segment.outlineRadius(style)
+        if (geometryChanged || radius != lastRadius) {
+            lastRadius = radius
+            outline.set(style.material().outline(track.width(), track.height(), radius))
             outline.offset(track.left, track.top)
             invalidateFace()
         }

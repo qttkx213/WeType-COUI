@@ -24,7 +24,7 @@ internal class ExpandedCandidates(private val style: KeyboardStyle) {
     private var panel: View? = null
     private var syllables: CandidateSyllables? = null
     private var strokes: CandidateStrokes? = null
-    private var nativeWordPadding = 0
+    private var restoreWordClip = false
     var wordList: ViewGroup? = null
         private set
     var deleteKey: View? = null
@@ -78,24 +78,12 @@ internal class ExpandedCandidates(private val style: KeyboardStyle) {
 
     private fun bindWords(list: ViewGroup?) {
         if (list === wordList) return
-        wordList?.let { previous ->
-            if (previous.paddingBottom == 0 && nativeWordPadding > 0) {
-                previous.setPadding(previous.paddingLeft, previous.paddingTop, previous.paddingRight, nativeWordPadding)
-            }
-        }
+        if (restoreWordClip) wordList?.clipToPadding = true
         wordList = list
-        if (list != null) useFullWordHeight(list)
-    }
-
-    private fun useFullWordHeight(list: ViewGroup) {
-        // S6 reserves one row in the RecyclerView after its first-stroke state changes.
-        // The popup samples those same words, so keep the native viewport full-height.
-        nativeWordPadding = list.paddingBottom
-        if (nativeWordPadding != 0) list.setPadding(list.paddingLeft, list.paddingTop, list.paddingRight, 0)
-    }
-
-    private fun syncWordPadding(keyboard: Any?) {
-        if (keyboard === panel) wordList?.let(::useFullWordHeight)
+        // S6 reserves one row so the last candidates can scroll above the stroke strip.
+        // Draw into that padding for popup blur without changing the native scroll range.
+        restoreWordClip = list?.clipToPadding == true
+        if (restoreWordClip) list?.clipToPadding = false
     }
 
     private fun disableWordClicks(cell: View) {
@@ -236,8 +224,8 @@ internal class ExpandedCandidates(private val style: KeyboardStyle) {
         private const val LIST = 0x7f0904af
         internal const val DELETE = 0x7f0900d9
         private const val VERTICAL_DIVIDER = 0x7f090627
-        private const val WORD_ITEM = 0x7f090072
-        private const val WORD_LABEL = 0x7f09049e
+        internal const val WORD_ITEM = 0x7f090072
+        internal const val WORD_LABEL = 0x7f09049e
         internal const val PINYIN_ITEM = 0x7f090073
         private const val STROKE_FILTER = 0x7f090545
         private var host: CandidateLists? = null
@@ -270,16 +258,6 @@ internal class ExpandedCandidates(private val style: KeyboardStyle) {
                         if (panel?.dispatch(chain.thisObject, chain.getArg(0) as MotionEvent) == true) true
                         else chain.proceed()
                     }
-            }
-            module.installFeature("Stroke filter padding") {
-                val strokeState = Class.forName("com.tencent.wetype.plugin.hld.alternative.strokefilter.c", false, loader)
-                val updateStroke = HostMembers.bySignature(Class.forName(S6_CLASS, false, loader), Void.TYPE,
-                    strokeState, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
-                module.intercept(updateStroke) { chain ->
-                    val result = chain.proceed()
-                    module.style()?.layers()?.expandedCandidates()?.syncWordPadding(chain.thisObject)
-                    result
-                }
             }
             host = lists
         }

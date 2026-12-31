@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -14,10 +15,9 @@ import android.graphics.drawable.LayerDrawable
 import android.util.StateSet
 import android.view.View
 import java.lang.ref.WeakReference
-import kotlin.math.min
 
 /**
- * The host's round confirm button with the same COUI material as the letter keys.
+ * The host's confirm button shares the radius and COUI material of the letter keys.
  * The host keeps its green theme color, its white check content and its click callback.
  */
 internal class CouiFabButton(
@@ -29,16 +29,22 @@ internal class CouiFabButton(
     private val density = view.resources.displayMetrics.density
     private val hostColor = hostColor(original) ?: 0xFF23C891.toInt()
     private var alpha = 255
+    private val face = RectF()
 
     override fun draw(canvas: Canvas) {
         val bounds = bounds
         val width = bounds.width().toFloat()
         val height = bounds.height().toFloat()
         if (width < 2f || height < 2f || alpha == 0) return
-        val motion = style.motion().sample(owner.get())
-        style.material().draw(canvas, bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(),
-            bounds.bottom.toFloat(), density, min(width, height) / 2f, CouiPalette.fade(hostColor, alpha), alpha,
-            StateSet.stateSetMatches(ACTIVE, state), style.dark(), motion)
+        val view = owner.get()
+        val motion = style.motion().sample(view)
+        val key = style.toolAppearance(view)
+        face.set(bounds)
+        KeyDrawing.resize(face, key)
+        val fill = CouiPalette.fade(key.faceColorFrom(hostColor), alpha)
+        style.material().at(view).draw(canvas, face.left, face.top, face.right, face.bottom, density,
+            KeySurface.radius(face.width(), face.height(), density, key), KeySurface.weight(key),
+            fill, Color.alpha(fill), StateSet.stateSetMatches(ACTIVE, state), style.dark(), motion, key.highlight)
     }
 
     override fun isStateful(): Boolean = true

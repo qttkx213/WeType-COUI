@@ -6,13 +6,16 @@ package local.wetype.couiglass
 import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.graphics.Canvas
+import android.graphics.ColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
@@ -24,6 +27,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS
+import android.view.animation.Interpolator
 import android.view.animation.PathInterpolator
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -37,6 +41,7 @@ import com.itos.coui.segmentbutton.CouiSegmentedControlDefaults
 import com.itos.coui.shape.CouiCapsuleShape
 import kotlin.math.abs
 import kotlin.math.asin
+import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -148,7 +153,7 @@ internal object ToolbarPager {
             if (view is ViewGroup && view.hostId == PAGER && native.type.isInstance(view)) {
                 val state = chain.getArg(0) as Int
                 // RecyclerView enters DRAGGING during interception, before offsetting any child.
-                if (state != SCROLL_STATE_IDLE) module.style()?.motion()?.cancelUnder(view)
+                if (state != SCROLL_STATE_IDLE) module.style()?.motion()?.releaseUnder(view)
                 if (state == SCROLL_STATE_DRAGGING) indicatorFor(view)?.yieldToNative()
                 if (state == SCROLL_STATE_IDLE) indicatorFor(view)?.postInvalidateOnAnimation()
             }
@@ -223,7 +228,7 @@ internal object ToolbarPager {
         val index = container.indexOfChild(anchor)
         if (index < 0 || indicatorFor(pages.view) != null) return
         val density = dots.resources.displayMetrics.density
-        // Keep the stock row as the measured anchor, with room around the capsule for its spring.
+        // Keep the touch target anchored to the stock row. The spring can leave this rectangle.
         container.addView(Indicator(module, pages, dots, column, alignTo), index + 1, ViewGroup.LayoutParams(
             (96f * density).roundToInt(), (48f * density).roundToInt(),
         ))
@@ -239,7 +244,10 @@ internal object ToolbarPager {
         )
         val stop = DrawHooks.method(recycler, "stopScroll", Void.TYPE)
         val jump = DrawHooks.method(recycler, "scrollToPosition", Void.TYPE, Int::class.javaPrimitiveType)
-        val smooth = DrawHooks.method(recycler, "smoothScrollToPosition", Void.TYPE, Int::class.javaPrimitiveType)
+        val smooth = DrawHooks.method(
+            recycler, "smoothScrollBy", Void.TYPE, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
+            Interpolator::class.java, Int::class.javaPrimitiveType,
+        )
         val reportSelection = DrawHooks.method(keyboard, "T0", Void.TYPE, Int::class.javaPrimitiveType)
     }
 
@@ -271,7 +279,16 @@ internal object ToolbarPager {
         override fun stop() { native.stop.invoke(view) }
         override fun select(page: Int, animate: Boolean): Boolean {
             native.reportSelection.invoke(keyboard, page)
-            (if (animate) native.smooth else native.jump).invoke(view, page)
+            val current = if (animate) position(count) else null
+            if (current == null) {
+                native.jump.invoke(view, page)
+            } else {
+                // A known offset avoids LinearSmoothScroller's separate seek phase for off-screen dots.
+                val dx = ((page - current) * pageWidth).roundToInt()
+                val snap = ToolbarSnap.INDICATOR
+                native.smooth.invoke(view, if (rtl) -dx else dx, 0, snap,
+                    snap.duration(dx, view.width, view.resources.displayMetrics.densityDpi))
+            }
             return true
         }
     }
@@ -290,8 +307,25 @@ internal object ToolbarPager {
         private val glassBounds = RectF()
         private val pressBounds = Rect()
         private val location = IntArray(2)
-        private val motion = IconButtonMotion()
+        private val motion = IconButtonMotion(::redrawMotion)
+        private var overlayHost: View? = null
+        private val placement = Matrix()
+        private val deformation = Matrix()
+        private val projected = RectF()
+        private val floatingFace = object : Drawable() {
+            override fun draw(canvas: Canvas) {
+                val host = overlayHost ?: return
+                if (module.style()?.visible(pager) != true) return
+                drawCapsule(canvas, host)
+            }
+
+            override fun setAlpha(alpha: Int) = Unit
+            override fun setColorFilter(colorFilter: ColorFilter?) = Unit
+            @Deprecated("Deprecated in Android")
+            override fun getOpacity() = PixelFormat.TRANSLUCENT
+        }
         private val slop = min(ViewConfiguration.get(context).scaledTouchSlop.toFloat(), trace.step / 3f)
+        private val gesture = IndicatorGesture(slop)
         private var stockAlpha = 1f
         private var stockAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO
         private var observer: ViewTreeObserver? = null
@@ -302,10 +336,7 @@ internal object ToolbarPager {
         private var dark = false
         private var touchTop = 0f
         private var pointer = -1
-        private var startX = 0f
-        private var startY = 0f
         private var startPage = 0
-        private var dragging = false
         private var tappedPage = -1
         private val steps = ToolbarPageSteps()
         private var scheduledPage = -1
@@ -395,6 +426,7 @@ internal object ToolbarPager {
                 position = current
                 dark = newDark
                 invalidate()
+                if (overlayHost != null) floatingFace.invalidateSelf()
             }
             advance(current)
         }
@@ -421,6 +453,7 @@ internal object ToolbarPager {
                 stockRow.alpha = stockAlpha
                 stockRow.importantForAccessibility = stockAccessibility
                 motion.clear()
+                lowerFace()
                 resetGesture()
             }
             visibility = if (show) VISIBLE else INVISIBLE
@@ -433,16 +466,64 @@ internal object ToolbarPager {
         }
 
         override fun onDraw(canvas: Canvas) {
+            if (overlayHost == null) drawCapsule(canvas, null)
+        }
+
+        // CouiTouchMotion can move up to 28 dp in either direction. The 48 dp hit view
+        // leaves just 10 dp above/below the face, and the editor has a clipped parent.
+        // Move all drawing to the keyboard overlay until the COUI springs settle.
+        private fun liftFace() {
+            val host = module.style()?.animationRoot() ?: return
+            if (host === overlayHost) return
+            lowerFace()
+            overlayHost = host
+            floatingFace.setBounds(0, 0, host.width, host.height)
+            host.overlay.add(floatingFace)
+            invalidate()
+        }
+
+        private fun lowerFace() {
+            val host = overlayHost ?: return
+            overlayHost = null
+            host.overlay.remove(floatingFace)
+            invalidate()
+        }
+
+        private fun redrawMotion() {
+            if (overlayHost == null) return
+            if (motion.sample(this) == null) lowerFace() else floatingFace.invalidateSelf()
+        }
+
+        private fun drawCapsule(canvas: Canvas, host: View?) {
             if (pageCount < 2) return
             val cx = width / 2f
             val cy = height / 2f
             val saved = canvas.save()
             try {
-                motion.sample(this)?.transform(canvas, cx, cy)
-                glass.draw(canvas, glassBounds, dark)
+                val press = motion.sample(this)
+                if (host != null) {
+                    KeyboardLayers.localToRoot(this, host, placement)
+                    if (press != null) {
+                        press.transform(deformation, cx, cy)
+                        placement.preConcat(deformation)
+                    }
+                    placement.mapRect(projected, glassBounds)
+                    placement.postTranslate(
+                        indicatorCorrection(projected.left, projected.right, host.width),
+                        indicatorCorrection(projected.top, projected.bottom, host.height),
+                    )
+                    canvas.concat(placement)
+                } else if (press != null) {
+                    press.transform(deformation, cx, cy)
+                    canvas.concat(deformation)
+                }
+                val style = module.style()
+                val tones = style?.appearance()?.tones
+                val transform = if (host != null) placement else if (press != null) deformation else null
+                glass.draw(canvas, glassBounds, dark, tones, style?.material()?.at(host ?: this), transform)
                 canvas.translate(cx, cy)
                 if (rtl) canvas.scale(-1f, 1f)
-                trace.draw(canvas, pageCount, position, dark)
+                trace.draw(canvas, pageCount, position, dark, tones)
             } finally {
                 canvas.restoreToCount(saved)
             }
@@ -450,9 +531,9 @@ internal object ToolbarPager {
 
         private fun pageOffset(dx: Float, pixelsPerPage: Float): Float = (if (rtl) -dx else dx) / pixelsPerPage
 
-        private fun updateDragTarget(x: Float) {
+        private fun updateDragTarget(dx: Float) {
             // Move by the space between dots; keep the outer capsule as a larger hit area.
-            steps.dragTo(startPage + pageOffset(x - startX, trace.step), pageCount)
+            steps.dragTo(startPage + pageOffset(dx, trace.step), pageCount)
             postInvalidateOnAnimation()
         }
 
@@ -461,7 +542,7 @@ internal object ToolbarPager {
         private fun advance(current: Float) {
             if (!steps.active || scheduledPage >= 0 || !pages.idle) return
             val page = current.roundToInt()
-            val next = steps.next(page, pages.centered(page, current), dragging)
+            val next = steps.next(page, pages.centered(page, current), gesture.paging)
             if (next < 0) return
             // Let this draw show the previous page at rest, even when animations are off.
             scheduledPage = next
@@ -484,10 +565,10 @@ internal object ToolbarPager {
                 if (visibility != VISIBLE || pageCount < 2 || event.y < touchTop ||
                     abs(event.x - width / 2f) > hitHalfWidth) return false
                 resetGesture()
-                startX = event.x
-                startY = event.y
+                gesture.begin(event.rawX, event.rawY)
                 pointer = event.getPointerId(0)
                 motion.down(this, this, pressBounds, event, 0)
+                liftFace()
                 parent?.requestDisallowInterceptTouchEvent(true)
                 return true
             }
@@ -496,7 +577,7 @@ internal object ToolbarPager {
             if (index < 0 || action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN ||
                 action == MotionEvent.ACTION_POINTER_UP && event.actionIndex == index ||
                 action == MotionEvent.ACTION_UP && (event.flags and MotionEvent.FLAG_CANCELED) != 0) {
-                val wasDragging = dragging
+                val wasDragging = gesture.paging
                 clearTouch()
                 if (wasDragging) {
                     steps.aim(startPage, adjacent = true)
@@ -505,29 +586,19 @@ internal object ToolbarPager {
                 return true
             }
             if (action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_UP) return true
-            val x = event.getX(index)
-            val dx = abs(x - startX)
-            val dy = abs(event.getY(index) - startY)
-            if (!dragging && dy > slop && dy > dx) {
-                clearTouch()
-                return true
-            }
             if (action == MotionEvent.ACTION_MOVE) motion.update(this, event)
-            if (dragging || dx > slop) {
-                if (!dragging) {
-                    module.style()?.motion()?.cancelUnder(pager)
-                    pages.stop()
-                    startPage = (pages.position(pageCount) ?: position).roundToInt()
-                    steps.aim(startPage, adjacent = true)
-                    dragging = true
-                }
-                updateDragTarget(x)
+            if (gesture.move(event.getRawX(index), event.getRawY(index))) {
+                module.style()?.motion()?.releaseUnder(pager)
+                pages.stop()
+                startPage = (pages.position(pageCount) ?: position).roundToInt()
+                steps.aim(startPage, adjacent = true)
             }
+            if (gesture.paging) updateDragTarget(gesture.dx)
             if (action == MotionEvent.ACTION_UP) {
-                val tap = !dragging && dx <= slop && dy <= slop
+                val tap = gesture.tap
                 clearTouch(event)
                 if (tap) {
-                    tappedPage = nearestPage(x)
+                    tappedPage = nearestPage(event.getX(index))
                     performClick()
                 }
             }
@@ -540,7 +611,7 @@ internal object ToolbarPager {
                 parent?.requestDisallowInterceptTouchEvent(false)
             }
             pointer = -1
-            dragging = false
+            gesture.reset()
         }
 
         private fun resetGesture() {
@@ -555,7 +626,7 @@ internal object ToolbarPager {
         private fun selectPage(page: Int): Boolean {
             if (visibility != VISIBLE || page !in 0 until pageCount) return false
             return try {
-                module.style()?.motion()?.cancelUnder(pager)
+                module.style()?.motion()?.releaseUnder(pager)
                 pages.select(page, ValueAnimator.areAnimatorsEnabled())
             } catch (error: ReflectiveOperationException) {
                 useStockIndicator(error)
@@ -611,6 +682,65 @@ internal object ToolbarPager {
     }
 }
 
+/** Only the outer keyboard bounds constrain the moving capsule. */
+internal fun indicatorCorrection(start: Float, end: Float, extent: Int): Float =
+    maxOf(0f, -start) - maxOf(0f, end - extent)
+
+/** All drags drive COUI motion. Only horizontal travel can start a page change,
+ * and a vertical excursion cannot turn back into a dot tap on release. */
+internal class IndicatorGesture(private val slop: Float) {
+    private var x = 0f
+    private var y = 0f
+    var dx = 0f
+        private set
+    var paging = false
+        private set
+    var tap = false
+        private set
+
+    fun begin(startX: Float, startY: Float) {
+        reset()
+        x = startX
+        y = startY
+        tap = true
+    }
+
+    /** True exactly once, when horizontal tracking takes control of the pager. */
+    fun move(currentX: Float, currentY: Float): Boolean {
+        dx = currentX - x
+        if (abs(dx) > slop || abs(currentY - y) > slop) tap = false
+        if (paging || abs(dx) <= slop) return false
+        paging = true
+        return true
+    }
+
+    fun reset() {
+        dx = 0f
+        paging = false
+        tap = false
+    }
+}
+
+/** Mirror the host RecyclerView's idle correction, PagerSnapHelper fling and dot scroll. */
+internal enum class ToolbarSnap : Interpolator {
+    DRAG, FLING, INDICATOR;
+
+    fun duration(dx: Int, width: Int, dpi: Int): Int {
+        val distance = abs(dx)
+        if (distance == 0) return 0
+        if (this == DRAG) return ((1f + distance.toFloat() / width) * 300f).toInt().coerceAtMost(2000)
+        // LinearSmoothScroller uses 25 ms/inch; PagerSnapHelper uses 100 and caps travel at 100 ms.
+        val speed = if (this == FLING) 100f else 25f
+        val travel = ceil(distance * (speed / dpi)).toInt()
+        return ceil((if (this == FLING) min(100, travel) else travel) / .3356).toInt()
+    }
+
+    override fun getInterpolation(input: Float): Float {
+        val t = 1f - input
+        return if (this == DRAG) 1f - t * t * t * t * t else 1f - t * t
+    }
+}
+
 /** One pending snap at a time. A new finger sample may change the destination, not that snap. */
 internal class ToolbarPageSteps {
     private var target = -1
@@ -652,7 +782,7 @@ internal class ToolbarPageSteps {
 }
 
 /** COUI-Kit capsule tint and contour over the IME's existing backdrop. */
-private class IndicatorCapsule(private val density: Float) {
+internal class IndicatorCapsule(private val density: Float) {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -674,8 +804,9 @@ private class IndicatorCapsule(private val density: Float) {
             floatArrayOf(0f, .5f, 1f), Shader.TileMode.CLAMP)
     }
 
-    fun draw(canvas: Canvas, bounds: RectF, dark: Boolean) {
-        val tint = CouiGlass.segment(dark, 144)
+    fun draw(canvas: Canvas, bounds: RectF, dark: Boolean, tones: BoardTones? = null,
+        surface: KeySurface? = null, placement: Matrix? = null) {
+        val tint = tones?.control ?: CouiGlass.segment(dark, 144)
         val rimStrength = if (dark) .85f else 1f
         val shader = if (Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated && !shaderFailed) {
             try {
@@ -696,6 +827,7 @@ private class IndicatorCapsule(private val density: Float) {
         val saved = canvas.save()
         try {
             canvas.translate(bounds.left, bounds.top)
+            surface?.drawPicture(canvas, outline, bounds.left, bounds.top, placement)
             canvas.drawPath(outline, fill)
             if (shader == null) {
                 canvas.clipPath(outline)
@@ -715,7 +847,7 @@ private class IndicatorCapsule(private val density: Float) {
 }
 
 // Both pagers fit within the full-size window of COUI dots.
-private class PageIndicatorTrace(density: Float) {
+internal class PageIndicatorTrace(density: Float) {
     val step = 12f * density
     val diameter = 6f * density
     private val radius = diameter / 2f
@@ -727,9 +859,10 @@ private class PageIndicatorTrace(density: Float) {
     private val lowerCutout = Path()
     private val mirrorY = Matrix().apply { setScale(1f, -1f) }
 
-    fun draw(canvas: Canvas, count: Int, position: Float, dark: Boolean) {
-        val dotColor = if (dark) 0x4DFFFFFF else 0x42000000
-        val traceColor = if (dark) 0xE6FFFFFF.toInt() else 0xE6000000.toInt()
+    fun draw(canvas: Canvas, count: Int, position: Float, dark: Boolean, tones: BoardTones? = null) {
+        val ink = tones?.ink ?: if (dark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
+        val dotColor = CouiPalette.fade(ink, if (dark) 77 else 66)
+        val traceColor = CouiPalette.fade(ink, 230)
         val first = -(count - 1) * step / 2f
         val page = position.toInt()
         val offset = position - page

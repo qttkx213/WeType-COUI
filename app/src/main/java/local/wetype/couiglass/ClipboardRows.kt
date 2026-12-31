@@ -18,12 +18,27 @@ import java.util.IdentityHashMap
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+internal enum class ClipboardRowKind(val scrollId: Int, val cardId: Int, val textId: Int,
+                                    val menuId: Int, val confirmId: Int, val moreId: Int) {
+    CLIPBOARD(KeyboardStyle.CLIPBOARD_ACTION_SCROLL, KeyboardStyle.CLIPBOARD_ENTRY, KeyboardStyle.CLIPBOARD_TEXT,
+        0x7f090133, 0x7f090135, 0x7f090149),
+    PHRASE(KeyboardStyle.PHRASE_ACTION_SCROLL, KeyboardStyle.PHRASE_ENTRY, KeyboardStyle.PHRASE_TEXT,
+        0x7f090184, 0x7f090186, 0x7f09019f);
+
+    companion object {
+        @JvmStatic fun forScroll(id: Int) = when (id) {
+            CLIPBOARD.scrollId -> CLIPBOARD
+            PHRASE.scrollId -> PHRASE
+            else -> null
+        }
+
+        @JvmStatic fun isMenu(id: Int) = id == CLIPBOARD.menuId || id == PHRASE.menuId
+    }
+}
+
 /** 宿主持有展开、删除确认和列表互斥；这里只接管横向位移。 */
 internal class ClipboardRows(private val style: KeyboardStyle) : View.OnAttachStateChangeListener {
     companion object {
-        const val ACTIONS = 0x7f090133
-        private const val CONFIRM = 0x7f090135
-        private const val MORE = 0x7f090149
         private const val MORE_LABEL = "更多操作"
         private var installed = false
 
@@ -33,7 +48,7 @@ internal class ClipboardRows(private val style: KeyboardStyle) : View.OnAttachSt
                 Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
             module.intercept(method) { chain ->
                 val row = chain.thisObject as HorizontalScrollView
-                if (row.hostId == KeyboardStyle.CLIPBOARD_ACTION_SCROLL && chain.getArg(1) == 0 &&
+                if (ClipboardRowKind.forScroll(row.hostId) != null && chain.getArg(1) == 0 &&
                     module.style()?.settleClipboardRow(row, chain.getArg(0) as Int) == true) null
                 else chain.proceed()
             }
@@ -41,7 +56,8 @@ internal class ClipboardRows(private val style: KeyboardStyle) : View.OnAttachSt
         }
     }
 
-    private class Row(val scroll: HorizontalScrollView, val card: View, val menu: ViewGroup, val confirm: View, val more: ImageView) {
+    private class Row(val kind: ClipboardRowKind, val scroll: HorizontalScrollView, val card: View,
+                      val menu: ViewGroup, val confirm: View, val more: ImageView) {
         var spring: SpringAnimation? = null
         val open get() = (spring?.spring?.finalPosition ?: scroll.scrollX.toFloat()) > 0f
         val originalLabel = more.contentDescription
@@ -82,23 +98,24 @@ internal class ClipboardRows(private val style: KeyboardStyle) : View.OnAttachSt
     private val rows = IdentityHashMap<HorizontalScrollView, Row>()
     private var touch: Touch? = null
 
-    fun sync(scroll: HorizontalScrollView) {
+    fun sync(scroll: HorizontalScrollView, kind: ClipboardRowKind) {
         if (!installed) return
         // 折叠记录的「更多」会展开整叠，不隐藏、不接管。
         if (scroll.layoutDirection != View.LAYOUT_DIRECTION_LTR ||
-            scroll.findHostViewById<View>(KeyboardStyle.CLIPBOARD_FOLD_BACK)?.visibility != View.GONE ||
-            scroll.findHostViewById<View>(KeyboardStyle.CLIPBOARD_FOLD_FRONT)?.visibility != View.GONE) {
+            kind == ClipboardRowKind.CLIPBOARD && (
+                scroll.findHostViewById<View>(KeyboardStyle.CLIPBOARD_FOLD_BACK)?.visibility != View.GONE ||
+                scroll.findHostViewById<View>(KeyboardStyle.CLIPBOARD_FOLD_FRONT)?.visibility != View.GONE)) {
             release(scroll)
             return
         }
         val row = rows[scroll] ?: run {
-            val card = scroll.findHostViewById<View>(KeyboardStyle.CLIPBOARD_ENTRY) ?: return
-            val menu = scroll.findHostViewById<ViewGroup>(ACTIONS) ?: return
-            val confirm = menu.findHostViewById<View>(CONFIRM) ?: return
-            val more = scroll.findHostViewById<ImageView>(MORE) ?: return
+            val card = scroll.findHostViewById<View>(kind.cardId) ?: return
+            val menu = scroll.findHostViewById<ViewGroup>(kind.menuId) ?: return
+            val confirm = menu.findHostViewById<View>(kind.confirmId) ?: return
+            val more = scroll.findHostViewById<ImageView>(kind.moreId) ?: return
             if (confirm.parent !== menu || !more.hasOnClickListeners() || menu.width <= 0) return
             scroll.addOnAttachStateChangeListener(this)
-            Row(scroll, card, menu, confirm, more).also { rows[scroll] = it }
+            Row(kind, scroll, card, menu, confirm, more).also { rows[scroll] = it }
         }
         row.hideIcon()
     }
@@ -127,8 +144,9 @@ internal class ClipboardRows(private val style: KeyboardStyle) : View.OnAttachSt
                 child.isClickable && row.hit(child, event)
             }
             if (!row.open && scroll.scrollX > 0 && (hidden || row.hit(row.menu, event))) return true
-            val text = scroll.findHostViewById<View>(KeyboardStyle.CLIPBOARD_TEXT)?.parent as? HorizontalScrollView
-            val keywords = scroll.findHostViewById<View>(KeyboardStyle.CLIPBOARD_KEYWORDS)
+            val text = scroll.findHostViewById<View>(row.kind.textId)?.parent as? HorizontalScrollView
+            val keywords = if (row.kind == ClipboardRowKind.CLIPBOARD)
+                scroll.findHostViewById<View>(KeyboardStyle.CLIPBOARD_KEYWORDS) else null
             val child = keywords?.takeIf { row.hit(it, event) } ?: text?.takeIf { row.hit(it, event) }
             // Forward DOWN even in the right third: a tap must still paste text or a shortcut.
             val handled = if (hidden) true else chain.proceed()
@@ -241,8 +259,9 @@ internal class ClipboardRows(private val style: KeyboardStyle) : View.OnAttachSt
     override fun onViewAttachedToWindow(view: View) = Unit
     override fun onViewDetachedFromWindow(view: View) = release(view as HorizontalScrollView)
 
-    fun clear() {
-        if (rows.isNotEmpty()) rows.keys.toList().forEach(::release)
+    // 隐藏一个标签页时，不能中断另一页正在跟手的行。
+    @JvmOverloads fun clear(kind: ClipboardRowKind? = null) {
+        if (rows.isNotEmpty()) rows.values.filter { kind == null || it.kind == kind }.forEach { release(it.scroll) }
     }
 }
 

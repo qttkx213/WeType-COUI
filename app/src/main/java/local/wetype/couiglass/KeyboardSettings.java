@@ -8,4 +8,5 @@ final class KeyboardSettings {
     static final String CONTROL = BuildConfig.APPLICATION_ID + ".permission.CONTROL_KEYBOARD";
     static final String STATUS = BuildConfig.APPLICATION_ID + ".KEYBOARD_STATUS";
     static final String RESTART = BuildConfig.APPLICATION_ID + ".RESTART_KEYBOARD";
+    static final String APPEARANCE = BuildConfig.APPLICATION_ID + ".APPEARANCE";
 }
